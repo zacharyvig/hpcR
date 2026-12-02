@@ -253,96 +253,6 @@ validate_property <- function(
   missing(x) || is.null(x) || !length(x)
 }
 
-#' Validate user-supplied tracking settings
-#' @noRd
-.validate_tracking <- function(
-  value, .call = rlang::caller_call(),
-  settings = .get_validator_defaults("tracking")
-) {
-  notify <- if (settings$fail_on_invalid) cli::cli_abort else cli::cli_warn
-
-  if (.is_missing(value)) {
-    if (settings$allow_missing) return(invisible())
-    notify("{.field tracking} configuration is missing.", call = .call)
-    return(invisible())
-  }
-  if (is.atomic(value) && length(value) == 1L && isTRUE(is.na(value))) {
-    if (settings$allow_na) return(invisible())
-    notify("{.field tracking} configuration cannot be `NA`.", call = .call)
-    return(invisible())
-  }
-  if (!S7::S7_inherits(value, class_pb_tracking)) {
-    notify(
-      "{.field tracking} must be configured with {.fn track}.",
-      call = .call
-    )
-    return(invisible())
-  }
-
-  properties <- S7::props(value)
-
-  db <- properties$db
-  if (!is.null(db)) {
-    if (!is.character(db) || length(db) != 1L || is.na(db) ||
-        !nzchar(db)) {
-      notify(
-        "{.arg db} must be `NULL` or a single, non-empty file path.",
-        call = .call
-      )
-    } else if (dir.exists(db)) {
-      notify(
-        "{.arg db} must be a SQLite file path, not an existing directory.",
-        call = .call
-      )
-    }
-  }
-
-  timeout <- properties$timeout
-  if (!is.null(timeout) &&
-      (!is.numeric(timeout) || length(timeout) != 1L || is.na(timeout) ||
-       !is.finite(timeout) || timeout < 0)) {
-    notify(
-      "{.arg timeout} must be `NULL` or one finite, non-negative number of seconds.",
-      call = .call
-    )
-  }
-
-  cascade <- properties$cascade
-  if (!is.logical(cascade) || length(cascade) != 1L || is.na(cascade)) {
-    notify(
-      "{.arg cascade} must be one non-missing logical value.",
-      call = .call
-    )
-  }
-
-  tags <- properties$tags
-  tag_names <- names(tags)
-  invalid_names <- length(tags) &&
-    (is.null(tag_names) || length(tag_names) != length(tags) ||
-     anyNA(tag_names) || any(!nzchar(tag_names)) ||
-     anyDuplicated(tag_names) || any(make.names(tag_names) != tag_names))
-  if (invalid_names) {
-    notify(
-      "{.arg tags} must have non-empty, unique, syntactically valid names.",
-      call = .call
-    )
-  }
-
-  valid_values <- vapply(
-    tags,
-    function(tag) is.atomic(tag) && length(tag) == 1L,
-    logical(1)
-  )
-  if (any(!valid_values)) {
-    notify(
-      "{.arg tags} values must be scalar atomic values.",
-      call = .call
-    )
-  }
-
-  invisible()
-}
-
 #' Internal input validator
 #' @noRd
 .validate_input <- function(
@@ -1008,5 +918,96 @@ validate_property <- function(
       call = .call
     )
   }
+  invisible()
+}
+
+
+#' Validate user-supplied tracking settings
+#' @noRd
+.validate_tracking <- function(
+  value, .call = rlang::caller_call(),
+  settings = .get_validator_defaults("tracking")
+) {
+  notify <- if (settings$fail_on_invalid) cli::cli_abort else cli::cli_warn
+
+  if (.is_missing(value)) {
+    if (settings$allow_missing) return(invisible())
+    notify("{.field tracking} configuration is missing.", call = .call)
+    return(invisible())
+  }
+  if (is.atomic(value) && length(value) == 1L && isTRUE(is.na(value))) {
+    if (settings$allow_na) return(invisible())
+    notify("{.field tracking} configuration cannot be `NA`.", call = .call)
+    return(invisible())
+  }
+  if (!S7::S7_inherits(value, class_pb_tracking)) {
+    notify(
+      "{.field tracking} must be configured with {.fn track}.",
+      call = .call
+    )
+    return(invisible())
+  }
+
+  properties <- S7::props(value)
+
+  db <- properties$db
+  if (!is.null(db)) {
+    if (!is.character(db) || length(db) != 1L || is.na(db) ||
+        !nzchar(db)) {
+      notify(
+        "{.arg db} must be `NULL` or a single, non-empty file path.",
+        call = .call
+      )
+    } else if (dir.exists(db)) {
+      notify(
+        "{.arg db} must be a SQLite file path, not an existing directory.",
+        call = .call
+      )
+    }
+  }
+
+  timeout <- properties$timeout
+  if (!is.null(timeout) &&
+      (!is.numeric(timeout) || length(timeout) != 1L || is.na(timeout) ||
+       !is.finite(timeout) || timeout < 0)) {
+    notify(
+      "{.arg timeout} must be `NULL` or one finite, non-negative number of seconds.",
+      call = .call
+    )
+  }
+
+  cascade <- properties$cascade
+  if (!is.logical(cascade) || length(cascade) != 1L || is.na(cascade)) {
+    notify(
+      "{.arg cascade} must be one non-missing logical value.",
+      call = .call
+    )
+  }
+
+  tags <- properties$tags
+  tag_names <- names(tags)
+  invalid_names <- length(tags) &&
+    (is.null(tag_names) || length(tag_names) != length(tags) ||
+       anyNA(tag_names) || any(!nzchar(tag_names)) ||
+       anyDuplicated(tag_names) || any(make.names(tag_names) != tag_names))
+  if (invalid_names) {
+    notify(
+      "{.arg tags} must have non-empty, unique, syntactically valid names.",
+      call = .call
+    )
+  }
+
+  valid_values <- vapply(
+    tags,
+    function(tag) is.atomic(tag) && length(tag) == 1L,
+    logical(1)
+  )
+  if (any(!valid_values)) {
+    notify(
+      "{.arg tags} values must be scalar atomic values.",
+      call = .call
+    )
+  }
+
   invisible()
 }

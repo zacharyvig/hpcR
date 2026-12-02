@@ -91,6 +91,16 @@
 #' output file when the job starts. This can produce a lot of output, but can be
 #' useful if certain environment variables are not being found when your job
 #' runs, leading it to fail. Default: \code{FALSE}.
+#' @param db Optional path to a SQLite tracking database. If `NULL`, hpcR will
+#'   derive \code{<job_directory>/.hpcR/hpcR_<job_name>.sqlite}, using the
+#'   current working directory when no job directory is set.
+#' @param timeout Optional non-negative database busy timeout in seconds. If
+#'   `NULL`, the package default is used.
+#' @param cascade Whether terminal outcomes should cascade through dependent
+#'   jobs. Default: `TRUE`.
+#' @param tags Optional named list of scalar atomic tag values. Names must be
+#'   unique, non-empty syntactic R names; values are converted to character for
+#'   database storage.
 #'
 #' @returns A job object with the properties specified by the user.
 #'
@@ -298,31 +308,7 @@ settings <- function(
   class_job_update(updates = list(.run_settings = run_settings))
 }
 
-#' Add tracking settings to a job
-#'
-#' Adds optional tracking configuration to a job. When \code{db} is \code{NULL},
-#' the path is derived from the job directory (or the current working directory
-#' if none is set) and job name. Sequences use the first tracked root job's
-#' directory and name so all tracked members share one database.
-#'
-#' @param db Optional path to a SQLite tracking database. If `NULL`, hpcR will
-#'   derive \code{<job_directory>/.hpcR/hpcR_<job_name>.sqlite}, using the
-#'   current working directory when no job directory is set.
-#' @param timeout Optional non-negative database busy timeout in seconds. If
-#'   `NULL`, the package default is used.
-#' @param cascade Whether terminal outcomes should cascade through dependent
-#'   jobs.
-#' @param tags Optional named list of scalar atomic tag values. Names must be
-#'   unique, non-empty syntactic R names; values are converted to character for
-#'   database storage.
-#' @returns A job update that sets the job's internal tracking configuration.
-#' @examples
-#' rjob("preprocess") + track()
-#' rjob("preprocess") + track(
-#'   db = "tracking.sqlite",
-#'   timeout = 30,
-#'   tags = list(subject = "01", step = "preprocess")
-#' )
+#' @rdname build_job
 #' @export
 track <- function(db = NULL, timeout = NULL, cascade = TRUE, tags = NULL) {
   tracking <- class_pb_tracking(
