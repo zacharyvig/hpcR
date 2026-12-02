@@ -244,6 +244,69 @@ class_pb_metadata <- S7::new_class(
   }
 )
 
+class_pb_tracking <- S7::new_class(
+  "class_pb_tracking",
+  parent = class_property_block,
+  properties = list(
+    db = S7::class_any,
+    backend = S7::class_character,
+    timeout = S7::class_any,
+    cascade = S7::class_logical,
+    tags = S7::class_list
+  ),
+  constructor = function(
+    db = NULL,
+    backend = "sqlite",
+    timeout = NULL,
+    cascade = TRUE,
+    tags = list()
+  ) {
+    S7::new_object(
+      S7::S7_object(),
+      db = db,
+      backend = backend,
+      timeout = timeout,
+      cascade = cascade,
+      tags = tags
+    )
+  }
+)
+
+class_tracking_backend <- S7::new_class(
+  "class_tracking_backend",
+  abstract = TRUE
+)
+
+class_tracking_sqlite <- S7::new_class(
+  "class_tracking_sqlite",
+  parent = class_tracking_backend,
+  properties = list(
+    db = S7::class_character,
+    timeout = S7::class_numeric
+  )
+)
+
+class_job_status <- S7::new_class(
+  "class_job_status",
+  properties = list(
+    data = S7::class_data.frame,
+    source = S7::class_character,
+    db = S7::class_character,
+    queried_at = S7::class_POSIXct
+  ),
+  constructor = function(
+    data, source, db = character(0), queried_at = Sys.time()
+  ) {
+    S7::new_object(
+      S7::S7_object(),
+      data = data,
+      source = source,
+      db = db,
+      queried_at = queried_at
+    )
+  }
+)
+
 class_job <- S7::new_class(
   "class_job",
   properties = list(
@@ -265,6 +328,7 @@ class_job <- S7::new_class(
     .compiled = guarded(".compiled", class_pb_compiled),
     .run_settings = guarded(".run_settings", class_pb_run_settings),
     .metadata = guarded(".metadata", class_pb_metadata),
+    .tracking = S7::new_property(class = S7::class_any, default = NULL),
     .submission = S7::new_property(
       class = S7::class_list,
       default = list()
@@ -351,7 +415,23 @@ class_job_sequence <- S7::new_class(
       class = S7::class_list,
       default = list()
     )
-  )
+  ),
+  constructor = function(
+    sequence_name = character(0),
+    sequence_graph = class_pb_sequence_graph(),
+    .locked = FALSE,
+    .metadata = class_pb_metadata(type = "job_sequence"),
+    .submission = list()
+  ) {
+    S7::new_object(
+      S7::S7_object(),
+      sequence_name = sequence_name,
+      sequence_graph = sequence_graph,
+      .locked = .locked,
+      .metadata = .metadata,
+      .submission = .submission
+    )
+  }
 )
 
 #' @noRd
