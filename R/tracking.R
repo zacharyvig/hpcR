@@ -273,11 +273,11 @@ tracking_reconcile <- S7::new_generic(
     descendants <- DBI::dbGetQuery(
       connection,
       paste(
-        "SELECT edge.downstream_row, edge.signal, child.status,",
+        "SELECT edge.downstream_row, edge.signal, downstream.status,",
         "COALESCE(NULLIF(upstream.job_name, ''), upstream.object_id)",
         "AS upstream_label",
         "FROM job_dependencies edge",
-        "JOIN job_tracking child ON child.row_id = edge.downstream_row",
+        "JOIN job_tracking downstream ON downstream.row_id = edge.downstream_row",
         "JOIN job_tracking upstream ON upstream.row_id = edge.upstream_row",
         "WHERE edge.upstream_row = ?"
       ),

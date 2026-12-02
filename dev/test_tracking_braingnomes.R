@@ -221,7 +221,7 @@ testthat::test_that("dependency failure cascade matches BrainGnomes outcomes", {
   current_db <- tempfile(fileext = ".sqlite")
   on.exit(unlink(c(legacy_db, current_db)), add = TRUE)
   job_ids <- c("201", "202", "203")
-  object_ids <- c("root", "downstream", "grandchild")
+  object_ids <- c("root", "downstream", "transitive-downstream")
 
   for (i in seq_along(job_ids)) {
     BrainGnomes::insert_tracked_job(
@@ -269,7 +269,7 @@ testthat::test_that("dependency failure cascade matches BrainGnomes outcomes", {
     ),
     edges = data.frame(
       upstream_object_id = c("root", "downstream"),
-      downstream_object_id = c("downstream", "grandchild"),
+      downstream_object_id = c("downstream", "transitive-downstream"),
       signal = "afterok"
     )
   )
@@ -297,7 +297,7 @@ testthat::test_that("cascade helpers independently mark recursive descendants", 
   current_db <- tempfile(fileext = ".sqlite")
   on.exit(unlink(c(legacy_db, current_db)), add = TRUE)
   job_ids <- c("401", "402", "403")
-  object_ids <- c("root", "downstream", "grandchild")
+  object_ids <- c("root", "downstream", "transitive-downstream")
   for (i in seq_along(job_ids)) {
     BrainGnomes::insert_tracked_job(
       sqlite_db = legacy_db,
@@ -344,7 +344,7 @@ testthat::test_that("cascade helpers independently mark recursive descendants", 
     ),
     edges = data.frame(
       upstream_object_id = c("root", "downstream"),
-      downstream_object_id = c("downstream", "grandchild"),
+      downstream_object_id = c("downstream", "transitive-downstream"),
       signal = "afterok"
     )
   )

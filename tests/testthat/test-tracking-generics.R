@@ -164,9 +164,10 @@ test_that("tracking cascade follows dependency signals recursively", {
   )
   tracking_init(backend)
   object_ids <- c(
-    "failed", "failed-child", "grandchild", "afterany-child",
-    "running-child", "completed-child", "aftercorr-child", "completed",
-    "afternotok-child", "afterok-child"
+    "failed", "failed-downstream", "transitive-downstream",
+    "afterany-downstream", "running-downstream", "completed-downstream",
+    "aftercorr-downstream", "completed", "afternotok-downstream",
+    "afterok-downstream"
   )
   jobs <- data.frame(
     object_id = object_ids,
@@ -176,12 +177,13 @@ test_that("tracking cascade follows dependency signals recursively", {
   )
   edges <- data.frame(
     upstream_object_id = c(
-      "failed", "failed-child", "failed", "failed", "failed", "failed",
+      "failed", "failed-downstream", "failed", "failed", "failed", "failed",
       "completed", "completed"
     ),
     downstream_object_id = c(
-      "failed-child", "grandchild", "afterany-child", "running-child",
-      "completed-child", "aftercorr-child", "afternotok-child", "afterok-child"
+      "failed-downstream", "transitive-downstream", "afterany-downstream",
+      "running-downstream", "completed-downstream", "aftercorr-downstream",
+      "afternotok-downstream", "afterok-downstream"
     ),
     signal = c(
       "afterok", "afterok", "afterany", "afterok", "afterok", "aftercorr",
@@ -190,10 +192,10 @@ test_that("tracking cascade follows dependency signals recursively", {
   )
   row_ids <- tracking_register(backend, jobs, edges = edges)
   tracking_update(
-    backend, row_ids[["running-child"]], "RUNNING", "JOB"
+    backend, row_ids[["running-downstream"]], "RUNNING", "JOB"
   )
   tracking_update(
-    backend, row_ids[["completed-child"]], "COMPLETED", "JOB"
+    backend, row_ids[["completed-downstream"]], "COMPLETED", "JOB"
   )
 
   expect_true(tracking_update(
@@ -208,20 +210,20 @@ test_that("tracking cascade follows dependency signals recursively", {
   rows <- tracking_query(backend)$rows
   status <- stats::setNames(rows$status, rows$object_id)
   expect_identical(
-    unname(status[c("failed-child", "grandchild", "aftercorr-child",
-                    "afternotok-child")]),
+    unname(status[c("failed-downstream", "transitive-downstream",
+                    "aftercorr-downstream", "afternotok-downstream")]),
     rep("SKIPPED", 4)
   )
-  expect_identical(status[["afterany-child"]], "QUEUED")
-  expect_identical(status[["running-child"]], "RUNNING")
-  expect_identical(status[["completed-child"]], "COMPLETED")
-  expect_identical(status[["afterok-child"]], "QUEUED")
+  expect_identical(status[["afterany-downstream"]], "QUEUED")
+  expect_identical(status[["running-downstream"]], "RUNNING")
+  expect_identical(status[["completed-downstream"]], "COMPLETED")
+  expect_identical(status[["afterok-downstream"]], "QUEUED")
   expect_identical(
-    tracking_query(backend, object_id = "failed-child")$rows$reported_by,
+    tracking_query(backend, object_id = "failed-downstream")$rows$reported_by,
     "INFERRED"
   )
   expect_match(
-    tracking_query(backend, object_id = "failed-child")$rows$note,
+    tracking_query(backend, object_id = "failed-downstream")$rows$note,
     "failed"
   )
 })
