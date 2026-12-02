@@ -1,0 +1,615 @@
+#' Backend-dispatched job tracking operations
+#'
+#' The tracking generics use a \code{class_tracking_backend} implementation to
+#' store and query job state. SQLite is the initial backend. Registration expects
+#' \code{jobs} to contain \code{object_id}, \code{scheduler_name}, and
+#' \code{scheduler_job_id}; optional columns correspond to fields in the
+#' tracking schema. \code{edges} is a data frame with
+#' \code{upstream_object_id}, \code{downstream_object_id}, and \code{signal}.
+#' \code{tags} is either a data frame with \code{object_id}, \code{key}, and
+#' \code{value} columns or a named list of named tag lists, keyed by object ID.
+#'
+#' Query results are a list of three tibbles: \code{rows}, \code{edges}, and
+#' \code{tags}.
+#'
+#' @name tracking_generics
+#' @param backend A \code{class_tracking_backend} object.
+#' @param jobs Job submission rows to register.
+#' @param edges Dependency edges between registered jobs.
+#' @param tags Named job tags to register.
+#' @param row_id Tracking database row identifier.
+#' @param status New job status.
+#' @param reported_by Reporter for the new status (\code{JOB},
+#'   \code{SCHEDULER}, or \code{INFERRED}).
+#' @param expected_status Optional compare-and-set status.
+#' @param exit_code Optional process exit code.
+#' @param end_time Optional end timestamp.
+#' @param note Optional explanatory note.
+#' @param cascade Whether to cascade an update to dependent jobs.
+#' @param scheduler_job_id Scheduler-assigned job identifier.
+#' @param scheduler_name Optional scheduler name used to disambiguate IDs.
+#' @param retries Number of retries when resolving a scheduler ID.
+#' @param wait Delay in seconds between resolution attempts.
+#' @param sequence_id Optional sequence identifier used to select rows.
+#' @param object_id Optional hpcR object identifier used to select a row.
+#' @param dry_run Whether reconciliation should only report proposed actions.
+#' @param ... Additional reconciliation options.
+#' @return \code{tracking_register()} returns row IDs named by object ID.
+#'   \code{tracking_update()} returns \code{TRUE} if exactly one row was
+#'   updated. \code{tracking_resolve_id()} returns a row ID or
+#'   \code{NA_integer_}. \code{tracking_query()} returns a list of row, edge,
+#'   and tag tibbles. \code{tracking_pending()} returns rows requiring follow-up.
+#' @export
+tracking_init <- S7::new_generic("tracking_init", "backend", function(backend) {
+  S7::S7_dispatch()
+})
+
+#' @rdname tracking_generics
+#' @export
+tracking_register <- S7::new_generic(
+  "tracking_register", "backend",
+  function(backend, jobs, edges = NULL, tags = NULL) {
+    S7::S7_dispatch()
+  }
+)
+
+#' @rdname tracking_generics
+#' @export
+tracking_update <- S7::new_generic(
+  "tracking_update", "backend",
+  function(
+    backend, row_id, status, reported_by, expected_status = NULL,
+    exit_code = NULL, end_time = NULL, note = NULL, cascade = FALSE
+  ) {
+    S7::S7_dispatch()
+  }
+)
+
+#' @rdname tracking_generics
+#' @export
+tracking_resolve_id <- S7::new_generic(
+  "tracking_resolve_id", "backend",
+  function(
+    backend, scheduler_job_id, scheduler_name = NULL, retries = 0,
+    wait = 0.25
+  ) {
+    S7::S7_dispatch()
+  }
+)
+
+#' @rdname tracking_generics
+#' @export
+tracking_query <- S7::new_generic(
+  "tracking_query", "backend",
+  function(backend, row_id = NULL, sequence_id = NULL, object_id = NULL) {
+    S7::S7_dispatch()
+  }
+)
+
+#' @rdname tracking_generics
+#' @export
+tracking_pending <- S7::new_generic("tracking_pending", "backend", function(backend) {
+  S7::S7_dispatch()
+})
+
+#' @rdname tracking_generics
+#' @export
+tracking_cascade <- S7::new_generic(
+  "tracking_cascade", "backend",
+  function(backend, row_id) {
+    S7::S7_dispatch()
+  }
+)
+
+#' @rdname tracking_generics
+#' @export
+tracking_reconcile <- S7::new_generic(
+  "tracking_reconcile", "backend",
+  function(backend, dry_run = TRUE, ...) {
+    S7::S7_dispatch()
+  }
+)
+
+.tracking_schema_version <- 1L
+
+.tracking_connect <- function(backend) {
+  DBI::dbConnect(
+    RSQLite::SQLite(),
+    backend@db,
+    synchronous = NULL
+  )
+}
+
+.tracking_set_busy_timeout <- function(connection, backend) {
+  timeout_ms <- as.integer(backend@timeout * 1000)
+  RSQLite::sqliteSetBusyHandler(connection, timeout_ms)
+}
+
+.tracking_now <- function() {
+  format(
+    Sys.time(),
+    format = "%Y-%m-%dT%H:%M:%OS3Z",
+    tz = "UTC"
+  )
+}
+
+.tracking_db_tables <- function(connection) {
+  DBI::dbExecute(connection, "
+    CREATE TABLE IF NOT EXISTS job_tracking (
+      row_id INTEGER PRIMARY KEY AUTOINCREMENT,
+      object_id TEXT NOT NULL,
+      sequence_id TEXT,
+      job_name TEXT,
+      scheduler_name TEXT NOT NULL,
+      scheduler_job_id TEXT NOT NULL,
+      status TEXT NOT NULL,
+      reported_by TEXT NOT NULL,
+      parent_row INTEGER,
+      submit_time TEXT,
+      start_time TEXT,
+      end_time TEXT,
+      exit_code INTEGER,
+      note TEXT,
+      job_directory TEXT,
+      breadcrumb TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      UNIQUE (scheduler_name, scheduler_job_id)
+    )
+  ")
+  DBI::dbExecute(connection, "
+    CREATE TABLE IF NOT EXISTS job_dependencies (
+      upstream_row INTEGER NOT NULL REFERENCES job_tracking(row_id),
+      downstream_row INTEGER NOT NULL REFERENCES job_tracking(row_id),
+      signal TEXT NOT NULL,
+      PRIMARY KEY (upstream_row, downstream_row)
+    )
+  ")
+  DBI::dbExecute(connection, "
+    CREATE TABLE IF NOT EXISTS job_tags (
+      row_id INTEGER NOT NULL REFERENCES job_tracking(row_id),
+      key TEXT NOT NULL,
+      value TEXT,
+      source TEXT NOT NULL,
+      set_at TEXT NOT NULL,
+      PRIMARY KEY (row_id, key)
+    )
+  ")
+  DBI::dbExecute(connection, "
+    CREATE TABLE IF NOT EXISTS tracking_events (
+      event_key TEXT PRIMARY KEY,
+      row_id INTEGER,
+      applied_at TEXT NOT NULL
+    )
+  ")
+}
+
+.tracking_with_transaction <- function(backend, code) {
+  connection <- .tracking_connect(backend)
+  on.exit(DBI::dbDisconnect(connection), add = TRUE)
+  .tracking_set_busy_timeout(connection, backend)
+  DBI::dbExecute(connection, "PRAGMA foreign_keys = ON")
+  DBI::dbExecute(connection, "BEGIN IMMEDIATE")
+  committed <- FALSE
+  on.exit({
+    if (!committed) {
+      try(DBI::dbRollback(connection), silent = TRUE)
+    }
+  }, add = TRUE)
+  version <- DBI::dbGetQuery(connection, "PRAGMA user_version")[[1]]
+  if (version > .tracking_schema_version) {
+    stop(
+      sprintf(
+        "Tracking database schema version %s is newer than supported version %s.",
+        version,
+        .tracking_schema_version
+      ),
+      call. = FALSE
+    )
+  }
+  result <- force(code)(connection)
+  DBI::dbCommit(connection)
+  committed <- TRUE
+  result
+}
+
+.tracking_require_columns <- function(data, columns, argument) {
+  missing <- setdiff(columns, names(data))
+  if (length(missing)) {
+    stop(
+      sprintf(
+        "`%s` is missing required column%s: %s.",
+        argument,
+        if (length(missing) == 1L) "" else "s",
+        paste(missing, collapse = ", ")
+      ),
+      call. = FALSE
+    )
+  }
+}
+
+.tracking_normalize_tags <- function(tags) {
+  if (is.null(tags) || (is.list(tags) && length(tags) == 0L)) {
+    return(data.frame(
+      object_id = character(),
+      key = character(),
+      value = character(),
+      stringsAsFactors = FALSE
+    ))
+  }
+  if (is.data.frame(tags)) {
+    .tracking_require_columns(tags, c("object_id", "key", "value"), "tags")
+    tags <- tags[c("object_id", "key", "value")]
+    tags$object_id <- as.character(tags$object_id)
+    tags$key <- as.character(tags$key)
+    tags$value <- as.character(tags$value)
+    return(tags)
+  }
+  if (!is.list(tags) || is.null(names(tags)) || any(!nzchar(names(tags)))) {
+    stop("`tags` must be a data frame or a named list keyed by object ID.",
+         call. = FALSE)
+  }
+  rows <- lapply(names(tags), function(object_id) {
+    object_tags <- tags[[object_id]]
+    if (is.list(object_tags) && length(object_tags) == 0L) {
+      return(data.frame(
+        object_id = character(),
+        key = character(),
+        value = character(),
+        stringsAsFactors = FALSE
+      ))
+    }
+    if (!is.list(object_tags) || is.null(names(object_tags))) {
+      stop("Each element of `tags` must be a named list.", call. = FALSE)
+    }
+    data.frame(
+      object_id = object_id,
+      key = names(object_tags),
+      value = vapply(object_tags, as.character, character(1)),
+      stringsAsFactors = FALSE
+    )
+  })
+  if (!length(rows)) {
+    return(data.frame(
+      object_id = character(),
+      key = character(),
+      value = character(),
+      stringsAsFactors = FALSE
+    ))
+  }
+  do.call(rbind, rows)
+}
+
+S7::method(tracking_init, class_tracking_sqlite) <- function(backend) {
+  parent <- dirname(backend@db)
+  if (!dir.exists(parent)) {
+    dir.create(parent, recursive = TRUE, showWarnings = FALSE)
+  }
+  .tracking_with_transaction(backend, function(connection) {
+    .tracking_db_tables(connection)
+    required <- c(
+      "row_id", "object_id", "sequence_id", "job_name", "scheduler_name",
+      "scheduler_job_id", "status", "reported_by", "submit_time",
+      "start_time", "end_time", "exit_code", "note", "job_directory",
+      "breadcrumb", "created_at", "updated_at"
+    )
+    missing <- setdiff(required, DBI::dbListFields(connection, "job_tracking"))
+    if (length(missing)) {
+      stop(
+        paste(
+          "Tracking database schema is missing required columns:",
+          paste(missing, collapse = ", ")
+        ),
+        call. = FALSE
+      )
+    }
+    DBI::dbExecute(
+      connection,
+      paste("PRAGMA user_version =", .tracking_schema_version)
+    )
+  })
+  invisible(backend)
+}
+
+S7::method(tracking_register, class_tracking_sqlite) <- function(
+  backend, jobs, edges = NULL, tags = NULL
+) {
+  if (!is.data.frame(jobs)) {
+    stop("`jobs` must be a data frame.", call. = FALSE)
+  }
+  .tracking_require_columns(
+    jobs,
+    c("object_id", "scheduler_name", "scheduler_job_id"),
+    "jobs"
+  )
+  if (anyDuplicated(jobs$object_id)) {
+    stop("`jobs$object_id` values must be unique within a registration.",
+         call. = FALSE)
+  }
+  if (!is.null(edges)) {
+    if (!is.data.frame(edges)) {
+      stop("`edges` must be a data frame.", call. = FALSE)
+    }
+    .tracking_require_columns(
+      edges,
+      c("upstream_object_id", "downstream_object_id", "signal"),
+      "edges"
+    )
+  } else {
+    edges <- data.frame(
+      upstream_object_id = character(),
+      downstream_object_id = character(),
+      signal = character(),
+      stringsAsFactors = FALSE
+    )
+  }
+  tags <- .tracking_normalize_tags(tags)
+  now <- .tracking_now()
+  row_ids <- stats::setNames(integer(nrow(jobs)), jobs$object_id)
+
+  .tracking_with_transaction(backend, function(connection) {
+    for (i in seq_len(nrow(jobs))) {
+      value <- function(name, default = NA) {
+        if (name %in% names(jobs)) jobs[[name]][[i]] else default
+      }
+      DBI::dbExecute(
+        connection,
+        paste(
+          "INSERT INTO job_tracking",
+          "(object_id, sequence_id, job_name, scheduler_name,",
+          "scheduler_job_id, status, reported_by, submit_time,",
+          "start_time, end_time, exit_code, note, job_directory,",
+          "breadcrumb, created_at, updated_at)",
+          "VALUES (?, ?, ?, ?, ?, 'QUEUED', 'JOB', ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        ),
+        params = list(
+          value("object_id"),
+          value("sequence_id"),
+          value("job_name"),
+          value("scheduler_name"),
+          value("scheduler_job_id"),
+          value("submit_time", now),
+          value("start_time"),
+          value("end_time"),
+          value("exit_code"),
+          value("note"),
+          value("job_directory"),
+          value("breadcrumb"),
+          now,
+          now
+        )
+      )
+      row_ids[[i]] <<- DBI::dbGetQuery(
+        connection,
+        "SELECT last_insert_rowid() AS row_id"
+      )$row_id[[1]]
+    }
+
+    lookup_row <- function(object_id) {
+      if (object_id %in% names(row_ids)) {
+        return(unname(row_ids[[object_id]]))
+      }
+      found <- DBI::dbGetQuery(
+        connection,
+        paste(
+          "SELECT row_id FROM job_tracking",
+          "WHERE object_id = ? ORDER BY row_id DESC LIMIT 1"
+        ),
+        params = list(object_id)
+      )
+      if (!nrow(found)) {
+        stop(sprintf("No registered job has object ID `%s`.", object_id),
+             call. = FALSE)
+      }
+      found$row_id[[1]]
+    }
+
+    for (i in seq_len(nrow(edges))) {
+      DBI::dbExecute(
+        connection,
+        paste(
+          "INSERT INTO job_dependencies",
+          "(upstream_row, downstream_row, signal) VALUES (?, ?, ?)"
+        ),
+        params = list(
+          lookup_row(edges$upstream_object_id[[i]]),
+          lookup_row(edges$downstream_object_id[[i]]),
+          edges$signal[[i]]
+        )
+      )
+    }
+
+    for (i in seq_len(nrow(tags))) {
+      DBI::dbExecute(
+        connection,
+        paste(
+          "INSERT INTO job_tags (row_id, key, value, source, set_at)",
+          "VALUES (?, ?, ?, 'SUBMIT', ?)"
+        ),
+        params = list(
+          lookup_row(tags$object_id[[i]]),
+          tags$key[[i]],
+          as.character(tags$value[[i]]),
+          now
+        )
+      )
+    }
+  })
+  row_ids
+}
+
+S7::method(tracking_update, class_tracking_sqlite) <- function(
+  backend, row_id, status, reported_by, expected_status = NULL,
+  exit_code = NULL, end_time = NULL, note = NULL, cascade = FALSE
+) {
+  if (isTRUE(cascade)) {
+    cli::cli_abort(
+      "Cascade updates are not implemented yet.",
+      call = rlang::caller_call()
+    )
+  }
+  assignments <- c(
+    "status = ?",
+    "reported_by = ?",
+    "exit_code = ?",
+    "end_time = ?",
+    "note = ?",
+    "updated_at = ?"
+  )
+  where <- "row_id = ?"
+  params <- list(
+    toupper(status),
+    toupper(reported_by),
+    if (is.null(exit_code)) NA_integer_ else exit_code,
+    if (inherits(end_time, "POSIXt")) {
+      format(end_time, "%Y-%m-%dT%H:%M:%OS3Z", tz = "UTC")
+    } else if (is.null(end_time)) {
+      NA_character_
+    } else {
+      end_time
+    },
+    if (is.null(note)) NA_character_ else note,
+    .tracking_now(),
+    row_id
+  )
+  if (!is.null(expected_status)) {
+    where <- paste(where, "AND UPPER(TRIM(status)) = UPPER(TRIM(?))")
+    params <- c(params, list(expected_status))
+  }
+  updated <- .tracking_with_transaction(backend, function(connection) {
+    DBI::dbExecute(
+      connection,
+      paste("UPDATE job_tracking SET", paste(assignments, collapse = ","),
+            "WHERE", where),
+      params = params
+    )
+  })
+  updated == 1L
+}
+
+S7::method(tracking_resolve_id, class_tracking_sqlite) <- function(
+  backend, scheduler_job_id, scheduler_name = NULL, retries = 0, wait = 0.25
+) {
+  if (length(retries) != 1L || is.na(retries) || retries < 0 ||
+      retries != as.integer(retries)) {
+    stop("`retries` must be a non-negative integer.", call. = FALSE)
+  }
+  if (length(wait) != 1L || is.na(wait) || !is.finite(wait) || wait < 0) {
+    stop("`wait` must be a finite non-negative number.", call. = FALSE)
+  }
+  connection <- .tracking_connect(backend)
+  on.exit(DBI::dbDisconnect(connection), add = TRUE)
+  .tracking_set_busy_timeout(connection, backend)
+  for (attempt in seq_len(as.integer(retries) + 1L)) {
+    query <- paste(
+      "SELECT row_id FROM job_tracking WHERE scheduler_job_id = ?"
+    )
+    params <- list(scheduler_job_id)
+    if (!is.null(scheduler_name)) {
+      query <- paste(query, "AND scheduler_name = ?")
+      params <- c(params, list(scheduler_name))
+    }
+    rows <- DBI::dbGetQuery(connection, paste(query, "LIMIT 2"), params = params)
+    if (nrow(rows) > 1L) {
+      stop("Scheduler job ID is ambiguous; supply `scheduler_name`.",
+           call. = FALSE)
+    }
+    if (nrow(rows) == 1L) {
+      return(rows$row_id[[1]])
+    }
+    if (attempt <= retries) Sys.sleep(wait)
+  }
+  NA_integer_
+}
+
+S7::method(tracking_query, class_tracking_sqlite) <- function(
+  backend, row_id = NULL, sequence_id = NULL, object_id = NULL
+) {
+  selectors <- list(row_id = row_id, sequence_id = sequence_id,
+                    object_id = object_id)
+  selected <- !vapply(selectors, is.null, logical(1))
+  if (sum(selected) > 1L) {
+    stop("Supply only one of `row_id`, `sequence_id`, or `object_id`.",
+         call. = FALSE)
+  }
+  connection <- .tracking_connect(backend)
+  on.exit(DBI::dbDisconnect(connection), add = TRUE)
+  .tracking_set_busy_timeout(connection, backend)
+  query <- "SELECT * FROM job_tracking"
+  params <- list()
+  selector <- names(selectors)[selected]
+  if (length(selector)) {
+    column <- switch(
+      selector,
+      row_id = "row_id",
+      sequence_id = "sequence_id",
+      object_id = "object_id"
+    )
+    query <- paste(query, "WHERE", column, "= ?")
+    params <- list(selectors[[selector]])
+  }
+  rows <- tibble::as_tibble(DBI::dbGetQuery(connection, query, params = params))
+  row_ids <- rows$row_id
+  if (length(row_ids)) {
+    placeholders <- paste(rep("?", length(row_ids)), collapse = ", ")
+    edges <- DBI::dbGetQuery(
+      connection,
+      paste(
+        "SELECT * FROM job_dependencies WHERE upstream_row IN",
+        paste0("(", placeholders, ")"),
+        "OR downstream_row IN",
+        paste0("(", placeholders, ")")
+      ),
+      params = c(as.list(row_ids), as.list(row_ids))
+    )
+    tags <- DBI::dbGetQuery(
+      connection,
+      paste(
+        "SELECT * FROM job_tags WHERE row_id IN",
+        paste0("(", placeholders, ")")
+      ),
+      params = as.list(row_ids)
+    )
+  } else {
+    edges <- DBI::dbGetQuery(connection, "SELECT * FROM job_dependencies WHERE 0")
+    tags <- DBI::dbGetQuery(connection, "SELECT * FROM job_tags WHERE 0")
+  }
+  list(
+    rows = rows,
+    edges = tibble::as_tibble(edges),
+    tags = tibble::as_tibble(tags)
+  )
+}
+
+S7::method(tracking_pending, class_tracking_sqlite) <- function(backend) {
+  connection <- .tracking_connect(backend)
+  on.exit(DBI::dbDisconnect(connection), add = TRUE)
+  .tracking_set_busy_timeout(connection, backend)
+  tibble::as_tibble(DBI::dbGetQuery(
+    connection,
+    paste(
+      "SELECT * FROM job_tracking",
+      "WHERE UPPER(TRIM(status)) NOT IN",
+      "('COMPLETED', 'FAILED', 'CANCELLED', 'SKIPPED')",
+      "OR UPPER(TRIM(reported_by)) = 'INFERRED'"
+    )
+  ))
+}
+
+S7::method(tracking_cascade, class_tracking_backend) <- function(
+  backend, row_id
+) {
+  cli::cli_abort(
+    "Cascade tracking is not implemented yet.",
+    call = rlang::caller_call()
+  )
+}
+
+S7::method(tracking_reconcile, class_tracking_backend) <- function(
+  backend, dry_run = TRUE, ...
+) {
+  cli::cli_abort(
+    "Tracking reconciliation is not implemented yet.",
+    call = rlang::caller_call()
+  )
+}

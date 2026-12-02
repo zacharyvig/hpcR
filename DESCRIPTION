@@ -15,7 +15,9 @@ Imports:
     checkmate,
     cli,
     data.table,
+    DBI,
     rlang,
+    RSQLite,
     S7,
     tools,
     methods,
@@ -45,6 +47,7 @@ Collate:
     'sequencing.R'
     'submit_job.R'
     'sugar.R'
+    'tracking.R'
     'update_job.R'
     'utils-dependencies.R'
     'utils.R'
