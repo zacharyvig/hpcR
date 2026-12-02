@@ -81,6 +81,53 @@ test_that("tracking updates use compare-and-set and resolve scheduler IDs", {
     tracking_query(backend, object_id = "job-1")$rows$status,
     "RUNNING"
   )
+
+  expect_error(
+    tracking_resolve_id(backend, "101", retries = "invalid"),
+    "retries",
+    class = "rlang_error"
+  )
+  expect_error(
+    tracking_resolve_id(backend, "101", wait = "invalid"),
+    "wait",
+    class = "rlang_error"
+  )
+  expect_error(
+    tracking_query(backend, row_id = row_id, object_id = "job-1"),
+    "only one",
+    class = "rlang_error"
+  )
+})
+
+test_that("tracking input errors use cli conditions", {
+  backend <- class_tracking_sqlite(
+    db = tempfile(fileext = ".sqlite"),
+    timeout = 1
+  )
+
+  expect_error(
+    tracking_register(backend, list()),
+    "data frame",
+    class = "rlang_error"
+  )
+  expect_error(
+    tracking_register(
+      backend,
+      data.frame(
+        object_id = "job-1",
+        scheduler_name = "slurm",
+        scheduler_job_id = "101"
+      ),
+      tags = "invalid"
+    ),
+    "named list",
+    class = "rlang_error"
+  )
+  expect_error(
+    tracking_register(backend, data.frame(object_id = "job-1")),
+    "missing required columns",
+    class = "rlang_error"
+  )
 })
 
 test_that("tracking_pending includes inferred rows and excludes terminal rows", {
@@ -186,7 +233,25 @@ test_that("tracking writers refuse a database from a newer schema version", {
   DBI::dbExecute(connection, "PRAGMA user_version = 2")
   DBI::dbDisconnect(connection)
 
-  expect_error(tracking_init(backend), "newer than supported")
+  expect_error(
+    tracking_init(backend),
+    "newer than supported",
+    class = "rlang_error"
+  )
+})
+
+test_that("tracking schema invariant errors are classified as internal", {
+  db <- tempfile(fileext = ".sqlite")
+  connection <- DBI::dbConnect(RSQLite::SQLite(), db)
+  DBI::dbExecute(connection, "CREATE TABLE job_tracking (row_id INTEGER)")
+  DBI::dbDisconnect(connection)
+
+  error <- tryCatch(
+    tracking_init(class_tracking_sqlite(db = db, timeout = 1)),
+    error = identity
+  )
+
+  expect_match(paste(error$footer, collapse = " "), "internal error")
 })
 
 test_that("reconciliation reports its deferred implementation", {

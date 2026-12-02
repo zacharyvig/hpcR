@@ -30,7 +30,7 @@ test_that("track stores valid user-supplied settings", {
 test_that("track validates its public settings when applied to a job", {
   job <- rjob("tracked")
 
-  expect_error(job + track(db = ""), "db")
+  expect_error(job + track(db = ""), "db", class = "rlang_error")
   expect_error(job + track(db = 1), "db")
   expect_error(job + track(db = tempdir()), "directory")
   expect_error(job + track(timeout = -1), "timeout")

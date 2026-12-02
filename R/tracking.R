@@ -200,13 +200,12 @@ tracking_reconcile <- S7::new_generic(
   }, add = TRUE)
   version <- DBI::dbGetQuery(connection, "PRAGMA user_version")[[1]]
   if (version > .tracking_schema_version) {
-    stop(
-      sprintf(
-        "Tracking database schema version %s is newer than supported version %s.",
-        version,
-        .tracking_schema_version
+    cli::cli_abort(
+      paste0(
+        "Tracking database schema version ", version,
+        " is newer than supported version ", .tracking_schema_version, "."
       ),
-      call. = FALSE
+      call = NULL
     )
   }
   result <- force(code)(connection)
@@ -317,14 +316,14 @@ tracking_reconcile <- S7::new_generic(
 .tracking_require_columns <- function(data, columns, argument) {
   missing <- setdiff(columns, names(data))
   if (length(missing)) {
-    stop(
+    cli::cli_abort(
       sprintf(
         "`%s` is missing required column%s: %s.",
         argument,
         if (length(missing) == 1L) "" else "s",
         paste(missing, collapse = ", ")
       ),
-      call. = FALSE
+      call = NULL
     )
   }
 }
@@ -347,8 +346,10 @@ tracking_reconcile <- S7::new_generic(
     return(tags)
   }
   if (!is.list(tags) || is.null(names(tags)) || any(!nzchar(names(tags)))) {
-    stop("`tags` must be a data frame or a named list keyed by object ID.",
-         call. = FALSE)
+    cli::cli_abort(
+      "`tags` must be a data frame or a named list keyed by object ID.",
+      call = NULL
+    )
   }
   rows <- lapply(names(tags), function(object_id) {
     object_tags <- tags[[object_id]]
@@ -361,7 +362,7 @@ tracking_reconcile <- S7::new_generic(
       ))
     }
     if (!is.list(object_tags) || is.null(names(object_tags))) {
-      stop("Each element of `tags` must be a named list.", call. = FALSE)
+      cli::cli_abort("Each element of `tags` must be a named list.", call = NULL)
     }
     data.frame(
       object_id = object_id,
@@ -396,12 +397,14 @@ S7::method(tracking_init, class_tracking_sqlite) <- function(backend) {
     )
     missing <- setdiff(required, DBI::dbListFields(connection, "job_tracking"))
     if (length(missing)) {
-      stop(
-        paste(
-          "Tracking database schema is missing required columns:",
-          paste(missing, collapse = ", ")
+      cli::cli_abort(
+        paste0(
+          "Tracking database schema is missing required columns: ",
+          paste(missing, collapse = ", "),
+          "."
         ),
-        call. = FALSE
+        call = NULL,
+        .internal = TRUE
       )
     }
     DBI::dbExecute(
@@ -416,7 +419,7 @@ S7::method(tracking_register, class_tracking_sqlite) <- function(
   backend, jobs, edges = NULL, tags = NULL
 ) {
   if (!is.data.frame(jobs)) {
-    stop("`jobs` must be a data frame.", call. = FALSE)
+    cli::cli_abort("`jobs` must be a data frame.", call = NULL)
   }
   .tracking_require_columns(
     jobs,
@@ -424,12 +427,14 @@ S7::method(tracking_register, class_tracking_sqlite) <- function(
     "jobs"
   )
   if (anyDuplicated(jobs$object_id)) {
-    stop("`jobs$object_id` values must be unique within a registration.",
-         call. = FALSE)
+    cli::cli_abort(
+      "`jobs$object_id` values must be unique within a registration.",
+      call = NULL
+    )
   }
   if (!is.null(edges)) {
     if (!is.data.frame(edges)) {
-      stop("`edges` must be a data frame.", call. = FALSE)
+      cli::cli_abort("`edges` must be a data frame.", call = NULL)
     }
     .tracking_require_columns(
       edges,
@@ -499,8 +504,10 @@ S7::method(tracking_register, class_tracking_sqlite) <- function(
         params = list(object_id)
       )
       if (!nrow(found)) {
-        stop(sprintf("No registered job has object ID `%s`.", object_id),
-             call. = FALSE)
+        cli::cli_abort(
+          "No registered job has object ID {.val {object_id}}.",
+          call = NULL
+        )
       }
       found$row_id[[1]]
     }
@@ -589,12 +596,20 @@ S7::method(tracking_update, class_tracking_sqlite) <- function(
 S7::method(tracking_resolve_id, class_tracking_sqlite) <- function(
   backend, scheduler_job_id, scheduler_name = NULL, retries = 0, wait = 0.25
 ) {
-  if (length(retries) != 1L || is.na(retries) || retries < 0 ||
-      retries != as.integer(retries)) {
-    stop("`retries` must be a non-negative integer.", call. = FALSE)
+  if (!is.numeric(retries) || length(retries) != 1L || is.na(retries) ||
+      !is.finite(retries) || retries < 0 ||
+      retries >= .Machine$integer.max || retries != as.integer(retries)) {
+    cli::cli_abort(
+      "`retries` must be a non-negative integer.",
+      call = rlang::caller_call()
+    )
   }
-  if (length(wait) != 1L || is.na(wait) || !is.finite(wait) || wait < 0) {
-    stop("`wait` must be a finite non-negative number.", call. = FALSE)
+  if (!is.numeric(wait) || length(wait) != 1L || is.na(wait) ||
+      !is.finite(wait) || wait < 0) {
+    cli::cli_abort(
+      "`wait` must be a finite non-negative number.",
+      call = rlang::caller_call()
+    )
   }
   connection <- .tracking_connect(backend)
   on.exit(DBI::dbDisconnect(connection), add = TRUE)
@@ -610,8 +625,10 @@ S7::method(tracking_resolve_id, class_tracking_sqlite) <- function(
     }
     rows <- DBI::dbGetQuery(connection, paste(query, "LIMIT 2"), params = params)
     if (nrow(rows) > 1L) {
-      stop("Scheduler job ID is ambiguous; supply `scheduler_name`.",
-           call. = FALSE)
+      cli::cli_abort(
+        "Scheduler job ID is ambiguous; supply {.arg scheduler_name}.",
+        call = rlang::caller_call()
+      )
     }
     if (nrow(rows) == 1L) {
       return(rows$row_id[[1]])
@@ -628,8 +645,10 @@ S7::method(tracking_query, class_tracking_sqlite) <- function(
                     object_id = object_id)
   selected <- !vapply(selectors, is.null, logical(1))
   if (sum(selected) > 1L) {
-    stop("Supply only one of `row_id`, `sequence_id`, or `object_id`.",
-         call. = FALSE)
+    cli::cli_abort(
+      "Supply only one of {.arg row_id}, {.arg sequence_id}, or {.arg object_id}.",
+      call = rlang::caller_call()
+    )
   }
   connection <- .tracking_connect(backend)
   on.exit(DBI::dbDisconnect(connection), add = TRUE)
