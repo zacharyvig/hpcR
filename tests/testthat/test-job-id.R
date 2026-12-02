@@ -45,8 +45,37 @@ test_that("status helpers point to job_id() when given a job", {
 
 test_that("submitted jobs print their scheduler id", {
   job <- make_test_job()
-  job@.submission <- list(job_id = "123")
-  expect_match(paste(format(job), collapse = " "), "123")
+  job@.submission <- list(
+    job_id = "123",
+    scheduler_name = "slurm",
+    submitted_at = as.POSIXct("2026-01-02 03:04:05", tz = "UTC"),
+    db = "tracking.sqlite"
+  )
+  formatted <- paste(format(job), collapse = " ")
+  expect_match(formatted, "123")
+  expect_match(formatted, "slurm")
+  expect_match(formatted, "Submitted: 2026-01-02 03:04:05")
+  expect_match(formatted, "tracking.sqlite")
+
+  seq <- make_test_sequence()
+  seq@.submission <- list(
+    job_ids = c(job_a = "1", job_b = "2"),
+    submitted_at = as.POSIXct("2026-01-02 03:04:05", tz = "UTC"),
+    db = "sequence.sqlite"
+  )
+  formatted_seq <- paste(format(seq), collapse = " ")
+  expect_match(formatted_seq, "slurm")
+  expect_match(formatted_seq, "Submitted: 2026-01-02 03:04:05")
+  expect_match(formatted_seq, "1")
+  expect_match(formatted_seq, "2")
+  expect_match(formatted_seq, "sequence.sqlite")
+})
+
+test_that("unsubmitted jobs are not printed as submitted", {
+  expect_no_match(
+    paste(format(make_test_job()), collapse = " "),
+    "Submitted"
+  )
 })
 test_that("submit() returns the job with its scheduler id (mocked scheduler)", {
   counter <- 0
@@ -63,6 +92,11 @@ test_that("submit() returns the job with its scheduler id (mocked scheduler)", {
   expect_true(is_job(out))
   expect_identical(job_id(out), "101")
   expect_identical(job_id(job), character(0))
+  expect_named(
+    out@.submission,
+    c("job_id", "scheduler_name", "submitted_at", "db")
+  )
+  expect_null(out@.submission$db)
 
   seq <- (make_test_job("a") + job_directory(tmp)) %->%
     (make_test_job("b") + job_directory(tmp))
@@ -70,4 +104,6 @@ test_that("submit() returns the job with its scheduler id (mocked scheduler)", {
   expect_true(S7::S7_inherits(seq_out, class_job_sequence))
   expect_length(job_id(seq_out), 2L)
   expect_false(is.null(names(job_id(seq_out))))
+  expect_named(seq_out@.submission, c("job_ids", "submitted_at", "db"))
+  expect_null(seq_out@.submission$db)
 })

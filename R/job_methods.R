@@ -85,7 +85,8 @@ S7::method(submit, class_job) <- function(x) {
     x@.submission <- list(
       job_id = as.character(out),
       scheduler_name = compiled_job@scheduler@scheduler_name,
-      submitted_at = Sys.time()
+      submitted_at = Sys.time(),
+      db = NULL
     )
     x
   }
@@ -231,7 +232,8 @@ S7::method(submit, class_job_sequence) <- function(x) {
 
   x@.submission <- list(
     job_ids = submitted_ids,
-    submitted_at = Sys.time()
+    submitted_at = Sys.time(),
+    db = NULL
   )
   x
 

@@ -21,10 +21,28 @@
 .format_job <- function(job, ...) {
   job_name <- if (length(job@job_name)) job@job_name else "(no name)"
   submitted_id <- job_id(job)
+  scheduler_name <- job@scheduler@scheduler_name
+  tracking_db <- job@.submission$db
+  submitted_at <- job@.submission$submitted_at
   cli::cli_format_method({
     cli::cli_text("<<{.pkg hpcR} Job Object: '{job_name}'>>")
+    if (length(scheduler_name)) {
+      cli::cli_text("Scheduler: {.val {scheduler_name}}")
+    }
     if (length(submitted_id)) {
+      if (inherits(submitted_at, "POSIXt") && length(submitted_at)) {
+        submitted_time <- format(
+          submitted_at,
+          format = "%Y-%m-%d %H:%M:%S %Z"
+        )
+        cli::cli_text("Submitted: {submitted_time}")
+      } else {
+        cli::cli_text("Submitted")
+      }
       cli::cli_text("Submitted with job ID: {.code {submitted_id}}")
+    }
+    if (length(tracking_db)) {
+      cli::cli_text("Tracking database: {.file {tracking_db}}")
     }
   })
 }
@@ -34,12 +52,34 @@
 .format_job_sequence <- function(seq, ...) {
   seq_name <- if (length(seq@sequence_name)) seq@sequence_name else "(no name)"
   submitted_ids <- job_id(seq)
+  scheduler_names <- unique(vapply(
+    seq@sequence_graph@node_objects,
+    function(job) job@scheduler@scheduler_name,
+    character(1)
+  ))
+  tracking_db <- seq@.submission$db
+  submitted_at <- seq@.submission$submitted_at
   cli::cli_format_method({
     cli::cli_text("<<{.pkg hpcR} Job Sequence Object: '{seq_name}'>>")
+    if (length(scheduler_names)) {
+      cli::cli_text("Scheduler{?s}: {.val {scheduler_names}}")
+    }
     if (length(submitted_ids)) {
+      if (inherits(submitted_at, "POSIXt") && length(submitted_at)) {
+        submitted_time <- format(
+          submitted_at,
+          format = "%Y-%m-%d %H:%M:%S %Z"
+        )
+        cli::cli_text("Submitted: {submitted_time}")
+      } else {
+        cli::cli_text("Submitted")
+      }
       cli::cli_text(
         "Submitted job ID{?s}: {.code {unname(submitted_ids)}}"
       )
+    }
+    if (length(tracking_db)) {
+      cli::cli_text("Tracking database: {.file {tracking_db}}")
     }
   })
 }
