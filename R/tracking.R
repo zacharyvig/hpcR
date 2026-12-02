@@ -39,6 +39,8 @@
 #'   updated. \code{tracking_resolve_id()} returns a row ID or
 #'   \code{NA_integer_}. \code{tracking_query()} returns a list of row, edge,
 #'   and tag tibbles. \code{tracking_pending()} returns rows requiring follow-up.
+#'   \code{tracking_cascade()} returns the number of downstream rows marked
+#'   \code{SKIPPED}.
 #' @export
 tracking_init <- S7::new_generic("tracking_init", "backend", function(backend) {
   S7::S7_dispatch()
@@ -211,6 +213,105 @@ tracking_reconcile <- S7::new_generic(
   DBI::dbCommit(connection)
   committed <- TRUE
   result
+}
+
+.tracking_cascade_connection <- function(connection, row_id) {
+  root <- DBI::dbGetQuery(
+    connection,
+    paste(
+      "SELECT row_id, status, COALESCE(NULLIF(job_name, ''), object_id)",
+      "AS job_label FROM job_tracking WHERE row_id = ?"
+    ),
+    params = list(row_id)
+  )
+  if (!nrow(root)) {
+    return(0L)
+  }
+
+  queue <- data.frame(
+    row_id = root$row_id[[1]],
+    status = toupper(trimws(root$status[[1]])),
+    job_label = root$job_label[[1]],
+    stringsAsFactors = FALSE
+  )
+  visited <- as.character(row_id)
+  skipped <- 0L
+  now <- .tracking_now()
+
+  while (nrow(queue)) {
+    upstream <- queue[1L, , drop = FALSE]
+    queue <- queue[-1L, , drop = FALSE]
+    upstream_status <- upstream$status[[1]]
+    if (!upstream_status %in% c("FAILED", "CANCELLED", "COMPLETED", "SKIPPED")) {
+      next
+    }
+
+    descendants <- DBI::dbGetQuery(
+      connection,
+      paste(
+        "SELECT edge.downstream_row, edge.signal, child.status,",
+        "COALESCE(NULLIF(upstream.job_name, ''), upstream.object_id)",
+        "AS upstream_label",
+        "FROM job_dependencies edge",
+        "JOIN job_tracking child ON child.row_id = edge.downstream_row",
+        "JOIN job_tracking upstream ON upstream.row_id = edge.upstream_row",
+        "WHERE edge.upstream_row = ?"
+      ),
+      params = list(upstream$row_id[[1]])
+    )
+    if (!nrow(descendants)) {
+      next
+    }
+
+    for (i in seq_len(nrow(descendants))) {
+      downstream_id <- descendants$downstream_row[[i]]
+      downstream_key <- as.character(downstream_id)
+      if (downstream_key %in% visited) {
+        next
+      }
+      signal <- tolower(trimws(descendants$signal[[i]]))
+      unsatisfied <- if (signal %in% c("afterok", "aftercorr")) {
+        upstream_status %in% c("FAILED", "CANCELLED", "SKIPPED")
+      } else if (identical(signal, "afternotok")) {
+        upstream_status %in% c("COMPLETED", "SKIPPED")
+      } else {
+        FALSE
+      }
+      if (!unsatisfied ||
+          !identical(toupper(trimws(descendants$status[[i]])), "QUEUED")) {
+        next
+      }
+
+      note <- sprintf(
+        "Skipped because upstream job '%s' did not satisfy %s.",
+        descendants$upstream_label[[i]],
+        signal
+      )
+      changed <- DBI::dbExecute(
+        connection,
+        paste(
+          "UPDATE job_tracking SET status = 'SKIPPED',",
+          "reported_by = 'INFERRED', end_time = ?, note = ?, updated_at = ?",
+          "WHERE row_id = ? AND UPPER(TRIM(status)) = 'QUEUED'"
+        ),
+        params = list(now, note, now, downstream_id)
+      )
+      if (changed == 1L) {
+        skipped <- skipped + 1L
+        visited <- c(visited, downstream_key)
+        queue <- rbind(
+          queue,
+          data.frame(
+            row_id = downstream_id,
+            status = "SKIPPED",
+            job_label = descendants$upstream_label[[i]],
+            stringsAsFactors = FALSE
+          )
+        )
+      }
+    }
+  }
+  skipped
 }
 
 .tracking_require_columns <- function(data, columns, argument) {
@@ -442,12 +543,6 @@ S7::method(tracking_update, class_tracking_sqlite) <- function(
   backend, row_id, status, reported_by, expected_status = NULL,
   exit_code = NULL, end_time = NULL, note = NULL, cascade = FALSE
 ) {
-  if (isTRUE(cascade)) {
-    cli::cli_abort(
-      "Cascade updates are not implemented yet.",
-      call = rlang::caller_call()
-    )
-  }
   assignments <- c(
     "status = ?",
     "reported_by = ?",
@@ -477,12 +572,16 @@ S7::method(tracking_update, class_tracking_sqlite) <- function(
     params <- c(params, list(expected_status))
   }
   updated <- .tracking_with_transaction(backend, function(connection) {
-    DBI::dbExecute(
+    count <- DBI::dbExecute(
       connection,
       paste("UPDATE job_tracking SET", paste(assignments, collapse = ","),
             "WHERE", where),
       params = params
     )
+    if (count == 1L && isTRUE(cascade)) {
+      .tracking_cascade_connection(connection, row_id)
+    }
+    count
   })
   updated == 1L
 }
@@ -548,7 +647,12 @@ S7::method(tracking_query, class_tracking_sqlite) <- function(
     query <- paste(query, "WHERE", column, "= ?")
     params <- list(selectors[[selector]])
   }
-  rows <- tibble::as_tibble(DBI::dbGetQuery(connection, query, params = params))
+  rows_query <- if (length(params)) {
+    DBI::dbGetQuery(connection, query, params = params)
+  } else {
+    DBI::dbGetQuery(connection, query)
+  }
+  rows <- tibble::as_tibble(rows_query)
   row_ids <- rows$row_id
   if (length(row_ids)) {
     placeholders <- paste(rep("?", length(row_ids)), collapse = ", ")
@@ -596,12 +700,12 @@ S7::method(tracking_pending, class_tracking_sqlite) <- function(backend) {
   ))
 }
 
-S7::method(tracking_cascade, class_tracking_backend) <- function(
+S7::method(tracking_cascade, class_tracking_sqlite) <- function(
   backend, row_id
 ) {
-  cli::cli_abort(
-    "Cascade tracking is not implemented yet.",
-    call = rlang::caller_call()
+  .tracking_with_transaction(
+    backend,
+    function(connection) .tracking_cascade_connection(connection, row_id)
   )
 }
 

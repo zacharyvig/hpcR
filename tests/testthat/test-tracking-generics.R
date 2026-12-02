@@ -108,6 +108,75 @@ test_that("tracking_pending includes inferred rows and excludes terminal rows", 
   expect_setequal(pending$object_id, c("queued", "inferred"))
 })
 
+test_that("tracking cascade follows dependency signals recursively", {
+  backend <- class_tracking_sqlite(
+    db = tempfile(fileext = ".sqlite"),
+    timeout = 1
+  )
+  tracking_init(backend)
+  object_ids <- c(
+    "failed", "failed-child", "grandchild", "afterany-child",
+    "running-child", "completed-child", "aftercorr-child", "completed",
+    "afternotok-child", "afterok-child"
+  )
+  jobs <- data.frame(
+    object_id = object_ids,
+    job_name = object_ids,
+    scheduler_name = "slurm",
+    scheduler_job_id = as.character(seq_along(object_ids))
+  )
+  edges <- data.frame(
+    upstream_object_id = c(
+      "failed", "failed-child", "failed", "failed", "failed", "failed",
+      "completed", "completed"
+    ),
+    downstream_object_id = c(
+      "failed-child", "grandchild", "afterany-child", "running-child",
+      "completed-child", "aftercorr-child", "afternotok-child", "afterok-child"
+    ),
+    signal = c(
+      "afterok", "afterok", "afterany", "afterok", "afterok", "aftercorr",
+      "afternotok", "afterok"
+    )
+  )
+  row_ids <- tracking_register(backend, jobs, edges = edges)
+  tracking_update(
+    backend, row_ids[["running-child"]], "RUNNING", "JOB"
+  )
+  tracking_update(
+    backend, row_ids[["completed-child"]], "COMPLETED", "JOB"
+  )
+
+  expect_true(tracking_update(
+    backend, row_ids[["failed"]], "FAILED", "JOB", cascade = TRUE
+  ))
+  expect_true(tracking_update(
+    backend, row_ids[["completed"]], "COMPLETED", "JOB"
+  ))
+  expect_equal(tracking_cascade(backend, row_ids[["completed"]]), 1L)
+  expect_equal(tracking_cascade(backend, row_ids[["failed"]]), 0L)
+
+  rows <- tracking_query(backend)$rows
+  status <- stats::setNames(rows$status, rows$object_id)
+  expect_identical(
+    unname(status[c("failed-child", "grandchild", "aftercorr-child",
+                    "afternotok-child")]),
+    rep("SKIPPED", 4)
+  )
+  expect_identical(status[["afterany-child"]], "QUEUED")
+  expect_identical(status[["running-child"]], "RUNNING")
+  expect_identical(status[["completed-child"]], "COMPLETED")
+  expect_identical(status[["afterok-child"]], "QUEUED")
+  expect_identical(
+    tracking_query(backend, object_id = "failed-child")$rows$reported_by,
+    "INFERRED"
+  )
+  expect_match(
+    tracking_query(backend, object_id = "failed-child")$rows$note,
+    "failed"
+  )
+})
+
 test_that("tracking writers refuse a database from a newer schema version", {
   backend <- class_tracking_sqlite(
     db = tempfile(fileext = ".sqlite"),
@@ -120,12 +189,11 @@ test_that("tracking writers refuse a database from a newer schema version", {
   expect_error(tracking_init(backend), "newer than supported")
 })
 
-test_that("cascade and reconciliation generics report deferred implementations", {
+test_that("reconciliation reports its deferred implementation", {
   backend <- class_tracking_sqlite(
     db = tempfile(fileext = ".sqlite"),
     timeout = 1
   )
 
-  expect_error(tracking_cascade(backend, 1L), "not implemented yet")
   expect_error(tracking_reconcile(backend), "not implemented yet")
 })

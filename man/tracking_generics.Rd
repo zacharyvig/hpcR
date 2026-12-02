@@ -92,6 +92,8 @@ tracking_reconcile(backend, dry_run = TRUE, ...)
   updated. \code{tracking_resolve_id()} returns a row ID or
   \code{NA_integer_}. \code{tracking_query()} returns a list of row, edge,
   and tag tibbles. \code{tracking_pending()} returns rows requiring follow-up.
+  \code{tracking_cascade()} returns the number of downstream rows marked
+  \code{SKIPPED}.
 }
 \description{
 The tracking generics use a \code{class_tracking_backend} implementation to
