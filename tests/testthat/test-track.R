@@ -32,6 +32,7 @@ test_that("track validates its public settings when applied to a job", {
 
   expect_error(job + track(db = ""), "db", class = "rlang_error")
   expect_error(job + track(db = 1), "db")
+  expect_error(job + track(db = NA_character_), "db")
   expect_error(job + track(db = tempdir()), "directory")
   expect_error(job + track(timeout = -1), "timeout")
   expect_error(job + track(timeout = "30"), "timeout")
@@ -62,4 +63,18 @@ test_that("track accepts an empty tag list", {
   job <- rjob("tracked") + track(tags = list())
 
   expect_identical(job@.tracking@tags, list())
+})
+
+test_that("tracking configuration is optional and NA removes it", {
+  expect_true(.get_validator_defaults("tracking")$allow_na)
+  expect_true(.get_validator_defaults("tracking")$allow_missing)
+  expect_silent(.validate_tracking(NULL))
+  expect_silent(.validate_tracking(NA))
+
+  tracked <- rjob("tracked") + track(tags = list(run = 1L))
+  untracked <- tracked + class_job_update(
+    updates = list(.tracking = NA)
+  )
+
+  expect_null(untracked@.tracking)
 })

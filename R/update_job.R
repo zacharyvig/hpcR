@@ -169,7 +169,18 @@ S7::method(`+`, list(class_job_sequence, class_job_update)) <- function(
       )
     }
 
-    updates[[property]] <- .coerce_update_value(old_value, updated$value)
+    if (
+      identical(property, ".tracking") &&
+        is.atomic(updated$value) &&
+        length(updated$value) == 1L &&
+        isTRUE(is.na(updated$value))
+    ) {
+      updates[property] <- list(NULL)
+    } else {
+      updates[property] <- list(
+        .coerce_update_value(old_value, updated$value)
+      )
+    }
   }
 
   has_lock <- ".locked" %in% S7::prop_names(e1)

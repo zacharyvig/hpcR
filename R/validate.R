@@ -158,8 +158,8 @@ validate_property <- function(
       ),
       tracking = list(
         fail_on_invalid = TRUE,
-        allow_na = FALSE,
-        allow_missing = FALSE
+        allow_na = TRUE,
+        allow_missing = TRUE
       ),
       run_settings = list(
         fail_on_invalid = TRUE,
@@ -225,6 +225,11 @@ validate_property <- function(
         allow_na = FALSE,
         allow_missing = FALSE
       ),
+      tracking = list(
+        fail_on_invalid = TRUE,
+        allow_na = TRUE,
+        allow_missing = TRUE
+      ),
       sequencing = list(
         fail_on_invalid = TRUE,
         allow_na = TRUE,
@@ -254,8 +259,27 @@ validate_property <- function(
   value, .call = rlang::caller_call(),
   settings = .get_validator_defaults("tracking")
 ) {
-  properties <- S7::props(value)
   notify <- if (settings$fail_on_invalid) cli::cli_abort else cli::cli_warn
+
+  if (.is_missing(value)) {
+    if (settings$allow_missing) return(invisible())
+    notify("{.field tracking} configuration is missing.", call = .call)
+    return(invisible())
+  }
+  if (is.atomic(value) && length(value) == 1L && isTRUE(is.na(value))) {
+    if (settings$allow_na) return(invisible())
+    notify("{.field tracking} configuration cannot be `NA`.", call = .call)
+    return(invisible())
+  }
+  if (!S7::S7_inherits(value, class_pb_tracking)) {
+    notify(
+      "{.field tracking} must be configured with {.fn track}.",
+      call = .call
+    )
+    return(invisible())
+  }
+
+  properties <- S7::props(value)
 
   db <- properties$db
   if (!is.null(db)) {
