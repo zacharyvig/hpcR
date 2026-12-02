@@ -156,6 +156,11 @@ validate_property <- function(
         allow_na = TRUE,
         allow_missing = TRUE
       ),
+      tracking = list(
+        fail_on_invalid = TRUE,
+        allow_na = FALSE,
+        allow_missing = FALSE
+      ),
       run_settings = list(
         fail_on_invalid = TRUE,
         allow_na = TRUE,
@@ -241,6 +246,77 @@ validate_property <- function(
 # how "missing" is defined for validation
 .is_missing <- function(x) {
   missing(x) || is.null(x) || !length(x)
+}
+
+#' Validate user-supplied tracking settings
+#' @noRd
+.validate_tracking <- function(
+  value, .call = rlang::caller_call(),
+  settings = .get_validator_defaults("tracking")
+) {
+  properties <- S7::props(value)
+  notify <- if (settings$fail_on_invalid) cli::cli_abort else cli::cli_warn
+
+  db <- properties$db
+  if (!is.null(db)) {
+    if (!is.character(db) || length(db) != 1L || is.na(db) ||
+        !nzchar(db)) {
+      notify(
+        "{.arg db} must be `NULL` or a single, non-empty file path.",
+        call = .call
+      )
+    } else if (dir.exists(db)) {
+      notify(
+        "{.arg db} must be a SQLite file path, not an existing directory.",
+        call = .call
+      )
+    }
+  }
+
+  timeout <- properties$timeout
+  if (!is.null(timeout) &&
+      (!is.numeric(timeout) || length(timeout) != 1L || is.na(timeout) ||
+       !is.finite(timeout) || timeout < 0)) {
+    notify(
+      "{.arg timeout} must be `NULL` or one finite, non-negative number of seconds.",
+      call = .call
+    )
+  }
+
+  cascade <- properties$cascade
+  if (!is.logical(cascade) || length(cascade) != 1L || is.na(cascade)) {
+    notify(
+      "{.arg cascade} must be one non-missing logical value.",
+      call = .call
+    )
+  }
+
+  tags <- properties$tags
+  tag_names <- names(tags)
+  invalid_names <- length(tags) &&
+    (is.null(tag_names) || length(tag_names) != length(tags) ||
+     anyNA(tag_names) || any(!nzchar(tag_names)) ||
+     anyDuplicated(tag_names) || any(make.names(tag_names) != tag_names))
+  if (invalid_names) {
+    notify(
+      "{.arg tags} must have non-empty, unique, syntactically valid names.",
+      call = .call
+    )
+  }
+
+  valid_values <- vapply(
+    tags,
+    function(tag) is.atomic(tag) && length(tag) == 1L,
+    logical(1)
+  )
+  if (any(!valid_values)) {
+    notify(
+      "{.arg tags} values must be scalar atomic values.",
+      call = .call
+    )
+  }
+
+  invisible()
 }
 
 #' Internal input validator

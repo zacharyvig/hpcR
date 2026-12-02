@@ -288,3 +288,39 @@ settings <- function(
   )
   class_job_update(updates = list(.run_settings = run_settings))
 }
+
+#' Add tracking settings to a job
+#'
+#' Adds optional tracking configuration to a job. Database path resolution and
+#' registration happen when tracking is integrated with submission.
+#'
+#' @param db Optional path to a SQLite tracking database. If `NULL`, hpcR will
+#'   derive the default path from the job directory.
+#' @param timeout Optional non-negative database busy timeout in seconds. If
+#'   `NULL`, the package default is used.
+#' @param cascade Whether terminal outcomes should cascade through dependent
+#'   jobs.
+#' @param tags Optional named list of scalar atomic tag values. Names must be
+#'   unique, non-empty syntactic R names; values are converted to character for
+#'   database storage.
+#' @returns A job update that sets the job's internal tracking configuration.
+#' @examples
+#' rjob("preprocess") + track()
+#' rjob("preprocess") + track(
+#'   db = "tracking.sqlite",
+#'   timeout = 30,
+#'   tags = list(subject = "01", step = "preprocess")
+#' )
+#' @export
+track <- function(db = NULL, timeout = NULL, cascade = TRUE, tags = NULL) {
+  tracking <- class_pb_tracking(
+    db = db,
+    timeout = timeout,
+    cascade = cascade,
+    tags = if (is.null(tags)) list() else tags
+  )
+  class_job_update(
+    updates = list(.tracking = tracking),
+    .update_call = rlang::caller_call()
+  )
+}
