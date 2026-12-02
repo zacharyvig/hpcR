@@ -312,6 +312,7 @@ settings <- function(
 #' @export
 track <- function(db = NULL, timeout = NULL, cascade = TRUE, tags = NULL) {
   tracking <- class_pb_tracking(
+    enabled = TRUE,
     db = db,
     timeout = timeout,
     cascade = cascade,

@@ -159,7 +159,7 @@ validate_property <- function(
       tracking = list(
         fail_on_invalid = TRUE,
         allow_na = TRUE,
-        allow_missing = TRUE
+        allow_missing = FALSE
       ),
       run_settings = list(
         fail_on_invalid = TRUE,
@@ -228,7 +228,7 @@ validate_property <- function(
       tracking = list(
         fail_on_invalid = TRUE,
         allow_na = TRUE,
-        allow_missing = TRUE
+        allow_missing = FALSE
       ),
       sequencing = list(
         fail_on_invalid = TRUE,
@@ -949,6 +949,18 @@ validate_property <- function(
   }
 
   properties <- S7::props(value)
+
+  enabled <- properties$enabled
+  if (!is.logical(enabled) || length(enabled) != 1L || is.na(enabled)) {
+    notify(
+      "{.arg enabled} must be one non-missing logical value.",
+      call = .call
+    )
+    return(invisible())
+  }
+  if (!enabled) {
+    return(invisible())
+  }
 
   db <- properties$db
   if (!is.null(db)) {

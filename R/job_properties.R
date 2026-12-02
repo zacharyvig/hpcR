@@ -16,10 +16,9 @@ read_only <- function(value, class = S7::class_character) {
 #' @param property The property to be guarded
 #' @param class The class of the property
 #' @param default The default value for the property
-#' @param validator An optional S7 property validator
 #' @return A guarded S7 property
 #' @noRd
-guarded <- function(property, class, default = NULL, validator = NULL) {
+guarded <- function(property, class, default = NULL) {
   property_args <- list(
     class = class,
     setter = function(self, value) {
@@ -39,9 +38,6 @@ guarded <- function(property, class, default = NULL, validator = NULL) {
 
   if (!missing(default)) {
     property_args$default <- default
-  }
-  if (!is.null(validator)) {
-    property_args$validator <- validator
   }
 
   do.call(S7::new_property, property_args)

@@ -107,9 +107,19 @@ a collection of S7 subclasses. These include:
      Subclass of \code{class_property_block} for storing
      run-time settings for the job.
    }
+   \item{\code{class_pb_tracking}}{
+     Property block for the opt-in tracking configuration stored in
+     \code{class_job}'s \code{.tracking} property. It contains
+     \code{enabled} (logical, default \code{FALSE}), \code{db} (an optional
+     SQLite path; \code{NULL} uses a derived path when enabled),
+     \code{backend} (currently \code{"sqlite"}), \code{timeout} (optional
+     seconds; \code{NULL} uses the package default), \code{cascade}
+     (logical, default \code{TRUE}), and \code{tags} (a named list).
+   }
    \item{\code{class_pb_submission}}{
      Subclass of \code{class_property_block} for storing
-     submission results for a job or job sequence.
+     submission results for a job or job sequence, including scheduler ID(s),
+     scheduler name, submission time, and tracking database path.
    }
 }
 

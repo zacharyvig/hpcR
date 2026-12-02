@@ -105,6 +105,7 @@ test_that("submit() returns the job with its scheduler id (mocked scheduler)", {
   expect_true(S7::S7_inherits(out@.submission, class_pb_submission))
   expect_identical(out@.submission@job_id, "101")
   expect_null(out@.submission@db)
+  expect_s3_class(out@.submission@submitted_at, "POSIXct")
 
   seq <- (make_test_job("a") + job_directory(tmp)) %->%
     (make_test_job("b") + job_directory(tmp))
@@ -116,4 +117,5 @@ test_that("submit() returns the job with its scheduler id (mocked scheduler)", {
   expect_true(S7::S7_inherits(seq_out@.submission, class_pb_submission))
   expect_named(seq_out@.submission@job_ids, names(job_id(seq_out)))
   expect_null(seq_out@.submission@db)
+  expect_s3_class(seq_out@.submission@submitted_at, "POSIXct")
 })

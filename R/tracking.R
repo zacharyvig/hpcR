@@ -446,7 +446,7 @@ tracking_reconcile <- S7::new_generic(
 
 .resolve_tracking_db <- function(x, .call = rlang::caller_call()) {
   if (is_job(x)) {
-    if (is.null(x@.tracking)) {
+    if (!x@.tracking@enabled) {
       return(NULL)
     }
 
@@ -469,7 +469,7 @@ tracking_reconcile <- S7::new_generic(
   node_ids <- names(graph@node_objects)
   tracked_ids <- node_ids[vapply(
     graph@node_objects,
-    function(job) !is.null(job@.tracking),
+    function(job) job@.tracking@enabled,
     logical(1)
   )]
   if (!length(tracked_ids)) {

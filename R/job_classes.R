@@ -96,9 +96,19 @@
 #'      Subclass of \code{class_property_block} for storing
 #'      run-time settings for the job.
 #'    }
+#'    \item{\code{class_pb_tracking}}{
+#'      Property block for the opt-in tracking configuration stored in
+#'      \code{class_job}'s \code{.tracking} property. It contains
+#'      \code{enabled} (logical, default \code{FALSE}), \code{db} (an optional
+#'      SQLite path; \code{NULL} uses a derived path when enabled),
+#'      \code{backend} (currently \code{"sqlite"}), \code{timeout} (optional
+#'      seconds; \code{NULL} uses the package default), \code{cascade}
+#'      (logical, default \code{TRUE}), and \code{tags} (a named list).
+#'    }
 #'    \item{\code{class_pb_submission}}{
 #'      Subclass of \code{class_property_block} for storing
-#'      submission results for a job or job sequence.
+#'      submission results for a job or job sequence, including scheduler ID(s),
+#'      scheduler name, submission time, and tracking database path.
 #'    }
 #' }
 #'
@@ -265,7 +275,7 @@ class_pb_submission <- S7::new_class(
     job_id = character(0),
     job_ids = character(0),
     scheduler_name = character(0),
-    submitted_at = as.POSIXct(character(0), tz = "UTC"),
+    submitted_at = as.POSIXct(character(0)),
     db = NULL
   ) {
     S7::new_object(
@@ -283,6 +293,7 @@ class_pb_tracking <- S7::new_class(
   "class_pb_tracking",
   parent = class_property_block,
   properties = list(
+    enabled = S7::class_logical,
     db = S7::class_any,
     backend = S7::class_character,
     timeout = S7::class_any,
@@ -290,6 +301,7 @@ class_pb_tracking <- S7::new_class(
     tags = S7::class_list
   ),
   constructor = function(
+    enabled = FALSE,
     db = NULL,
     backend = "sqlite",
     timeout = NULL,
@@ -298,6 +310,7 @@ class_pb_tracking <- S7::new_class(
   ) {
     S7::new_object(
       S7::S7_object(),
+      enabled = enabled,
       db = db,
       backend = backend,
       timeout = timeout,
@@ -365,16 +378,8 @@ class_job <- S7::new_class(
     .metadata = guarded(".metadata", class_pb_metadata),
     .tracking = guarded(
       ".tracking",
-      S7::class_any,
-      default = NULL,
-      validator = function(value) {
-        if (
-          !is.null(value) &&
-            !S7::S7_inherits(value, class_pb_tracking)
-        ) {
-          "must be `NULL` or a `class_pb_tracking` object"
-        }
-      }
+      class_pb_tracking,
+      default = class_pb_tracking()
     ),
     .submission = guarded(
       ".submission",

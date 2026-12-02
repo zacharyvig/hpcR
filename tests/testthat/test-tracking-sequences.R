@@ -3,6 +3,9 @@ test_that("tracking databases resolve to one sequence path", {
   dir.create(other_directory)
   withr::defer(unlink(other_directory, recursive = TRUE))
 
+  expect_null(.resolve_tracking_db(rjob("untracked")))
+  expect_null(.resolve_tracking_db(rjob("first") %->% rjob("second")))
+
   first <- rjob("first") +
     job_directory(tempdir()) +
     track()
@@ -53,7 +56,9 @@ test_that("adding tracking to a sequence updates every job", {
   sequence <- first %->% second
   db <- file.path(tempdir(), "shared.sqlite")
 
-  tracked <- sequence + track(db = db, tags = list(run = 2L))
+  expect_no_warning(
+    tracked <- sequence + track(db = db, tags = list(run = 2L))
+  )
   jobs <- tracked@sequence_graph@node_objects
   expected_db <- normalizePath(db, winslash = "/", mustWork = FALSE)
 

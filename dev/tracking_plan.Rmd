@@ -329,15 +329,15 @@ Timestamps: ISO-8601 UTC text.
 
 | Class | Purpose |
 |---|---|
-| `class_pb_tracking` | Property block stored in the job's `.tracking` property: `db` (chr or NULL), `backend` (`"sqlite"`), `timeout` (num or NULL), `cascade` (lgl, default `TRUE`), `tags` (named list). |
+| `class_pb_tracking` | Always-present property block stored in `.tracking`; `enabled` (lgl, default `FALSE`) opts into tracking, with `db` (chr or NULL), `backend` (`"sqlite"`), `timeout` (num or NULL), `cascade` (lgl, default `TRUE`), and `tags` (named list). |
 | `class_tracking_backend` | Abstract; dispatch target for the generics. |
 | `class_tracking_sqlite` | Subclass holding `db` path and `timeout`. **Built at use time from the job's `class_pb_tracking`; never stored in the job.** |
 | `class_job_status` | A tibble plus `source` (`"tracking"` or `"scheduler"`), `db` path, `queried_at`. Has print, `as.data.frame`, `as_tibble` methods. |
 
 No `class_tracked_job`; rows are tibbles. Jobs gain properties `.tracking`
-(`class_pb_tracking` or NULL) and `.submission` (list: scheduler job id,
-scheduler name, submit time, db path; NULL until submitted). Properties
-starting with `.` are already excluded from scheduler directives by
+(`class_pb_tracking`; disabled by default) and `.submission`
+(`class_pb_submission`; empty until submitted). Properties starting with `.` are
+already excluded from scheduler directives by
 `.get_scheduler_arguments(exclude = "^[.]")`; keep it that way.
 
 ## Generics (in `R/tracking.R`)

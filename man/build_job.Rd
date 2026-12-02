@@ -14,6 +14,7 @@
 \alias{libraries}
 \alias{sequencing}
 \alias{settings}
+\alias{track}
 \title{Build a job to submit to an HPC}
 \usage{
 rjob(job_name = NULL)
@@ -45,6 +46,8 @@ libraries(job = NULL, user = NULL, site = NULL)
 sequencing(upstream_names = NULL, upstream_ids = NULL, wait_signal = "afterok")
 
 settings(print_session_info = NULL, print_environment = NULL)
+
+track(db = NULL, timeout = NULL, cascade = TRUE, tags = NULL)
 }
 \arguments{
 \item{job_name}{A character string. The name of the job used by the scheduler
@@ -133,6 +136,20 @@ debugging problems with the compute environment or R installation. Default:
 output file when the job starts. This can produce a lot of output, but can be
 useful if certain environment variables are not being found when your job
 runs, leading it to fail. Default: \code{FALSE}.}
+
+\item{db}{Optional path to a SQLite tracking database. If `NULL`, hpcR will
+derive \code{<job_directory>/.hpcR/hpcR_<job_name>.sqlite}, using the
+current working directory when no job directory is set.}
+
+\item{timeout}{Optional non-negative database busy timeout in seconds. If
+`NULL`, the package default is used.}
+
+\item{cascade}{Whether terminal outcomes should cascade through dependent
+jobs. Default: `TRUE`.}
+
+\item{tags}{Optional named list of scalar atomic tag values. Names must be
+unique, non-empty syntactic R names; values are converted to character for
+database storage.}
 }
 \value{
 A job object with the properties specified by the user.

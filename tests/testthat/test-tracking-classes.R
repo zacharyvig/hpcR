@@ -2,26 +2,33 @@ test_that("tracking configuration classes use S7 property types", {
   tracking <- class_pb_tracking()
 
   expect_true(S7::S7_inherits(tracking, class_pb_tracking))
+  expect_false(tracking@enabled)
   expect_null(tracking@db)
   expect_identical(tracking@backend, "sqlite")
   expect_null(tracking@timeout)
   expect_true(tracking@cascade)
   expect_identical(tracking@tags, list())
 
+  expect_error(class_pb_tracking(enabled = "yes"), "logical")
   expect_error(class_pb_tracking(backend = 1), "character")
   expect_error(class_pb_tracking(cascade = "yes"), "logical")
   expect_error(class_pb_tracking(tags = "value"), "list")
 })
 
-test_that("jobs accept an optional tracking property block", {
+test_that("jobs have a disabled tracking property block by default", {
   job <- rjob("tracked")
-  expect_null(job@.tracking)
+  expect_true(S7::S7_inherits(job@.tracking, class_pb_tracking))
+  expect_false(job@.tracking@enabled)
 
   unlocked_job <- class_job()
-  expect_error(unlocked_job@.tracking <- "invalid", "class_pb_tracking")
+  expect_error(
+    unlocked_job + class_job_update(updates = list(.tracking = "invalid")),
+    "must be configured"
+  )
   expect_error(job@.tracking <- class_pb_tracking(), "is locked")
 
   job <- job + track(db = "tracking.sqlite")
+  expect_true(job@.tracking@enabled)
   expect_identical(job@.tracking@db, "tracking.sqlite")
 })
 
@@ -77,6 +84,13 @@ test_that("job status wraps a data frame with typed metadata", {
 })
 
 test_that("job sequence metadata uses sequence IDs", {
-  expect_match(rjob("job")@.metadata@object_id, "^hpcR_j_")
-  expect_match(class_job_sequence()@.metadata@object_id, "^hpcR_s_")
+  job_metadata <- rjob("job")@.metadata
+  sequence_metadata <- class_job_sequence()@.metadata
+
+  expect_match(job_metadata@object_id, "^hpcR_j_")
+  expect_match(sequence_metadata@object_id, "^hpcR_s_")
+  expect_s3_class(job_metadata@created_at, "POSIXct")
+  expect_s3_class(sequence_metadata@created_at, "POSIXct")
+  expect_s3_class(class_pb_submission()@submitted_at, "POSIXct")
+  expect_length(class_pb_submission()@submitted_at, 0)
 })

@@ -54,7 +54,7 @@ S7::method(`+`, list(class_job_sequence, class_job_update)) <- function(
   tracking_db <- .resolve_tracking_db(e1, .call = .call)
   if (!is.null(tracking_db)) {
     for (node_id in names(node_objects)) {
-      if (!is.null(node_objects[[node_id]]@.tracking)) {
+      if (node_objects[[node_id]]@.tracking@enabled) {
         node_objects[[node_id]] <- .tracking_set_db(
           node_objects[[node_id]],
           tracking_db
@@ -175,7 +175,7 @@ S7::method(`+`, list(class_job_sequence, class_job_update)) <- function(
         length(updated$value) == 1L &&
         isTRUE(is.na(updated$value))
     ) {
-      updates[property] <- list(NULL)
+      updates[property] <- list(class_pb_tracking())
     } else {
       updates[property] <- list(
         .coerce_update_value(old_value, updated$value)
@@ -236,6 +236,14 @@ S7::method(`+`, list(class_job_sequence, class_job_update)) <- function(
       call = .call,
       .internal = TRUE
     )
+  }
+
+  if (
+    identical(property, ".tracking") &&
+      S7::S7_inherits(old_value, class_pb_tracking) &&
+      !old_value@enabled
+  ) {
+    return(list(value = new_value, overwritten = character()))
   }
 
   overwritten <- character()

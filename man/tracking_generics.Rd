@@ -10,7 +10,7 @@
 \alias{tracking_pending}
 \alias{tracking_cascade}
 \alias{tracking_reconcile}
-\title{Backend-dispatched job tracking operations}
+\title{Job tracking functions}
 \usage{
 tracking_init(backend)
 
@@ -91,21 +91,40 @@ tracking_reconcile(backend, dry_run = TRUE, ...)
   \code{tracking_update()} returns \code{TRUE} if exactly one row was
   updated. \code{tracking_resolve_id()} returns a row ID or
   \code{NA_integer_}. \code{tracking_query()} returns a list of row, edge,
-  and tag tibbles. \code{tracking_pending()} returns rows requiring follow-up.
-  \code{tracking_cascade()} returns the number of downstream rows marked
-  \code{SKIPPED}.
+  and tag tibbles. \code{tracking_pending()} returns rows requiring
+  follow-up. \code{tracking_cascade()} returns the number of downstream rows
+  marked \code{SKIPPED}.
 }
 \description{
-The tracking generics use a \code{class_tracking_backend} implementation to
-store and query job state. SQLite is the initial backend. Registration expects
-\code{jobs} to contain \code{object_id}, \code{scheduler_name}, and
-\code{scheduler_job_id}; optional columns correspond to fields in the
-tracking schema. \code{edges} is a data frame with
-\code{upstream_object_id}, \code{downstream_object_id}, and \code{signal}.
-\code{tags} is either a data frame with \code{object_id}, \code{key}, and
-\code{value} columns or a named list of named tag lists, keyed by object ID.
+These functions provide a generic interface for tracking job
+submissions and their dependencies. The tracking system uses a backend
+implementation to store and query job state (e.g., SQLite). The functions
+allow for registering jobs, updating their status, resolving scheduler job
+IDs, querying the tracking database, and cascading updates through dependent
+jobs. The tracking system is implemented internally when a job is build using
+\code{\link{build_job}} or \code{\link{build_job_sequence}} with the sugar
+function \code{track()}. However, the functions are also available for
+advanced users who want to implement their own tracking system or interact
+with the tracking database directly.
 }
 \details{
+Job tracking uses the terminology of "upstream" and "downstream"
+jobs to describe dependencies. An upstream job must complete before a
+downstream job can start.  The tracking system supports various signals to
+define the relationship between upstream and downstream jobs, such as
+"afterok" (downstream job runs only if upstream job completes successfully)
+and "afternotok" (downstream job runs only if upstream job fails).
+
+The tracking generics use a \code{class_tracking_backend}
+implementation to store and query job state. SQLite is the only backend that
+is currently supported. Registration expects \code{jobs} to contain
+\code{object_id}, \code{scheduler_name}, and \code{scheduler_job_id};
+optional columns correspond to fields in the tracking schema. \code{edges} is
+a data frame with \code{upstream_object_id}, \code{downstream_object_id}, and
+\code{signal}. \code{tags} is either a data frame with \code{object_id},
+\code{key}, and \code{value} columns or a named list of named tag lists,
+keyed by object ID.
+
 Query results are a list of three tibbles: \code{rows}, \code{edges}, and
 \code{tags}.
 }

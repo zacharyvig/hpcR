@@ -4,13 +4,15 @@ test_that("track creates a tracking update with documented defaults", {
   expect_true(is_job_update(update))
   tracking <- update@updates[[".tracking"]]
   expect_true(S7::S7_inherits(tracking, class_pb_tracking))
+  expect_true(tracking@enabled)
   expect_null(tracking@db)
   expect_null(tracking@timeout)
   expect_true(tracking@cascade)
   expect_identical(tracking@tags, list())
 
-  job <- rjob("tracked") + update
+  expect_no_warning(job <- rjob("tracked") + update)
   expect_true(S7::S7_inherits(job@.tracking, class_pb_tracking))
+  expect_true(job@.tracking@enabled)
 })
 
 test_that("track stores valid user-supplied settings", {
@@ -65,16 +67,23 @@ test_that("track accepts an empty tag list", {
   expect_identical(job@.tracking@tags, list())
 })
 
-test_that("tracking configuration is optional and NA removes it", {
+test_that("tracking is disabled by default and NA disables it", {
   expect_true(.get_validator_defaults("tracking")$allow_na)
-  expect_true(.get_validator_defaults("tracking")$allow_missing)
-  expect_silent(.validate_tracking(NULL))
+  expect_false(.get_validator_defaults("tracking")$allow_missing)
+  expect_error(.validate_tracking(NULL), "missing")
   expect_silent(.validate_tracking(NA))
+  expect_error(
+    rjob("tracked") + class_job_update(
+      updates = list(.tracking = class_pb_tracking(enabled = NA))
+    ),
+    "enabled"
+  )
 
   tracked <- rjob("tracked") + track(tags = list(run = 1L))
   untracked <- tracked + class_job_update(
     updates = list(.tracking = NA)
   )
 
-  expect_null(untracked@.tracking)
+  expect_true(S7::S7_inherits(untracked@.tracking, class_pb_tracking))
+  expect_false(untracked@.tracking@enabled)
 })
