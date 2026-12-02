@@ -22,8 +22,8 @@
   job_name <- if (length(job@job_name)) job@job_name else "(no name)"
   submitted_id <- job_id(job)
   scheduler_name <- job@scheduler@scheduler_name
-  tracking_db <- job@.submission$db
-  submitted_at <- job@.submission$submitted_at
+  tracking_db <- job@.submission@db
+  submitted_at <- job@.submission@submitted_at
   cli::cli_format_method({
     cli::cli_text("<<{.pkg hpcR} Job Object: '{job_name}'>>")
     if (length(scheduler_name)) {
@@ -57,8 +57,8 @@
     function(job) job@scheduler@scheduler_name,
     character(1)
   ))
-  tracking_db <- seq@.submission$db
-  submitted_at <- seq@.submission$submitted_at
+  tracking_db <- seq@.submission@db
+  submitted_at <- seq@.submission@submitted_at
   cli::cli_format_method({
     cli::cli_text("<<{.pkg hpcR} Job Sequence Object: '{seq_name}'>>")
     if (length(scheduler_names)) {

@@ -107,6 +107,10 @@ a collection of S7 subclasses. These include:
      Subclass of \code{class_property_block} for storing
      run-time settings for the job.
    }
+   \item{\code{class_pb_submission}}{
+     Subclass of \code{class_property_block} for storing
+     submission results for a job or job sequence.
+   }
 }
 
 There are also \code{is_*} functions for checking the type of job objects.

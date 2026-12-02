@@ -10,16 +10,17 @@ read_only <- function(value, class = S7::class_character) {
   )
 }
 
-#' @title S7 property for guarded character objects
+#' @title S7 property for guarded objects
 #' @description This function returns a property that can only
 #' be set/edited if the `.locked` property is `FALSE`.
 #' @param property The property to be guarded
 #' @param class The class of the property
 #' @param default The default value for the property
+#' @param validator An optional S7 property validator
 #' @return A guarded S7 property
 #' @noRd
-guarded <- function(property, class, default = NULL) {
-  S7::new_property(
+guarded <- function(property, class, default = NULL, validator = NULL) {
+  property_args <- list(
     class = class,
     setter = function(self, value) {
       if (!S7::prop_exists(self, ".locked")) {
@@ -35,6 +36,15 @@ guarded <- function(property, class, default = NULL) {
       self
     }
   )
+
+  if (!missing(default)) {
+    property_args$default <- default
+  }
+  if (!is.null(validator)) {
+    property_args$validator <- validator
+  }
+
+  do.call(S7::new_property, property_args)
 }
 
 #' @title S7 property for named lists

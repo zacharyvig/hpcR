@@ -386,7 +386,7 @@ S7::method(`+`, list(class_job_sequence, class_job_update)) <- function(
   S7::prop(metadata, "created_at") <- Sys.time()
   S7::prop(metadata, "object_id") <- .generate_object_id(obj_type)
   S7::prop(obj, ".metadata") <- metadata
-  S7::prop(obj, ".submission") <- list()
+  S7::prop(obj, ".submission") <- class_pb_submission()
 
   obj
 }

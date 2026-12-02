@@ -17,8 +17,32 @@ test_that("jobs accept an optional tracking property block", {
   job <- rjob("tracked")
   expect_null(job@.tracking)
 
-  job@.tracking <- class_pb_tracking(db = "tracking.sqlite")
+  unlocked_job <- class_job()
+  expect_error(unlocked_job@.tracking <- "invalid", "class_pb_tracking")
+  expect_error(job@.tracking <- class_pb_tracking(), "is locked")
+
+  job <- job + track(db = "tracking.sqlite")
   expect_identical(job@.tracking@db, "tracking.sqlite")
+})
+
+test_that("submission metadata uses a guarded property block", {
+  job <- class_job()
+  sequence <- class_job_sequence()
+
+  expect_true(S7::S7_inherits(job@.submission, class_pb_submission))
+  expect_true(S7::S7_inherits(sequence@.submission, class_pb_submission))
+  expect_identical(job@.submission@job_id, character(0))
+  expect_null(job@.submission@db)
+  expect_error(class_pb_submission(job_id = 123), "character")
+
+  job@.submission <- class_pb_submission(job_id = "123")
+  expect_identical(job@.submission@job_id, "123")
+
+  locked_job <- rjob("locked")
+  expect_error(
+    locked_job@.submission <- class_pb_submission(),
+    "is locked"
+  )
 })
 
 test_that("SQLite tracking backend uses S7 property types", {

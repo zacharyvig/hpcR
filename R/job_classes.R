@@ -96,6 +96,10 @@
 #'      Subclass of \code{class_property_block} for storing
 #'      run-time settings for the job.
 #'    }
+#'    \item{\code{class_pb_submission}}{
+#'      Subclass of \code{class_property_block} for storing
+#'      submission results for a job or job sequence.
+#'    }
 #' }
 #'
 #' There are also \code{is_*} functions for checking the type of job objects.
@@ -247,6 +251,34 @@ class_pb_metadata <- S7::new_class(
   }
 )
 
+class_pb_submission <- S7::new_class(
+  "class_pb_submission",
+  parent = class_property_block,
+  properties = list(
+    job_id = S7::class_character,
+    job_ids = S7::class_character,
+    scheduler_name = S7::class_character,
+    submitted_at = S7::class_POSIXct,
+    db = S7::class_any
+  ),
+  constructor = function(
+    job_id = character(0),
+    job_ids = character(0),
+    scheduler_name = character(0),
+    submitted_at = as.POSIXct(character(0), tz = "UTC"),
+    db = NULL
+  ) {
+    S7::new_object(
+      S7::S7_object(),
+      job_id = job_id,
+      job_ids = job_ids,
+      scheduler_name = scheduler_name,
+      submitted_at = submitted_at,
+      db = db
+    )
+  }
+)
+
 class_pb_tracking <- S7::new_class(
   "class_pb_tracking",
   parent = class_property_block,
@@ -331,10 +363,23 @@ class_job <- S7::new_class(
     .compiled = guarded(".compiled", class_pb_compiled),
     .run_settings = guarded(".run_settings", class_pb_run_settings),
     .metadata = guarded(".metadata", class_pb_metadata),
-    .tracking = S7::new_property(class = S7::class_any, default = NULL),
-    .submission = S7::new_property(
-      class = S7::class_list,
-      default = list()
+    .tracking = guarded(
+      ".tracking",
+      S7::class_any,
+      default = NULL,
+      validator = function(value) {
+        if (
+          !is.null(value) &&
+            !S7::S7_inherits(value, class_pb_tracking)
+        ) {
+          "must be `NULL` or a `class_pb_tracking` object"
+        }
+      }
+    ),
+    .submission = guarded(
+      ".submission",
+      class_pb_submission,
+      default = class_pb_submission()
     )
   )
 )
@@ -414,9 +459,10 @@ class_job_sequence <- S7::new_class(
       default = FALSE
     ),
     .metadata = guarded(".metadata", class_pb_metadata),
-    .submission = S7::new_property(
-      class = S7::class_list,
-      default = list()
+    .submission = guarded(
+      ".submission",
+      class_pb_submission,
+      default = class_pb_submission()
     )
   ),
   constructor = function(
@@ -424,7 +470,7 @@ class_job_sequence <- S7::new_class(
     sequence_graph = class_pb_sequence_graph(),
     .locked = FALSE,
     .metadata = class_pb_metadata(type = "job_sequence"),
-    .submission = list()
+    .submission = class_pb_submission()
   ) {
     S7::new_object(
       S7::S7_object(),

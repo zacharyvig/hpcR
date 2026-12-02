@@ -48,6 +48,15 @@ submit <- S7::new_generic("submit", "x", function(x) {
   S7::S7_dispatch()
 })
 
+.set_submission <- function(x, submission) {
+  old_lock <- x@.locked
+  x@.locked <- FALSE
+  on.exit(x@.locked <- old_lock, add = TRUE)
+  x@.submission <- submission
+  x@.locked <- old_lock
+  x
+}
+
 S7::method(submit, class_job) <- function(x) {
   defaulted_job <- .hydrate_defaults(x)
   # validate job for submission
@@ -82,13 +91,12 @@ S7::method(submit, class_job) <- function(x) {
     cli::cli_progress_step(
       "Job submitted successfully with ID: {.code {out}}"
     )
-    x@.submission <- list(
+    .set_submission(x, class_pb_submission(
       job_id = as.character(out),
       scheduler_name = compiled_job@scheduler@scheduler_name,
       submitted_at = Sys.time(),
       db = NULL
-    )
-    x
+    ))
   }
 }
 
@@ -230,12 +238,11 @@ S7::method(submit, class_job_sequence) <- function(x) {
     pending <- pending[!pending %in% ready_nodes]
   }
 
-  x@.submission <- list(
+  .set_submission(x, class_pb_submission(
     job_ids = submitted_ids,
     submitted_at = Sys.time(),
     db = NULL
-  )
-  x
+  ))
 
 }
 
@@ -269,13 +276,11 @@ job_id <- S7::new_generic("job_id", "x", function(x) {
 })
 
 S7::method(job_id, class_job) <- function(x) {
-  out <- x@.submission$job_id
-  if (is.null(out)) character(0) else out
+  x@.submission@job_id
 }
 
 S7::method(job_id, class_job_sequence) <- function(x) {
-  out <- x@.submission$job_ids
-  if (is.null(out)) character(0) else out
+  x@.submission@job_ids
 }
 
 S7::method(job_id, S7::class_any) <- function(x) {
