@@ -91,7 +91,7 @@ jobs) in a database, and query that record with one friendly function,
 * `R/wait_for_job.R`: uses `terminal_statuses <- c("failed","cancelled",
   "complete")` and `.give_status_update()`; already documents the idea of a
   parent script waiting on the sub-jobs it spawns.
-* `R/utils.R`: `.job_obj_guard(x, fn, alt_fn = NULL)` aborts when handed a job
+* `R/utils-pkg.R`: `.job_obj_guard(x, fn, alt_fn = NULL)` aborts when handed a job
   object (used by `check_job_status()` and `wait_for_job()`); it supports an
   `alt_fn` hint line.
 * `R/update_job.R`: `+` is defined only for `(class_job, class_job_update)`,
@@ -727,7 +727,7 @@ environment plumbing and the same hook-failure principles (Section 10.5).
 | `R/submit_job.R` | `.tracking_env_vars()`; pass env/paths to templates |
 | `R/print_job.R` | print/`as.data.frame`/`as_tibble` for `class_job_status`; submitted-job print |
 | `R/wait_for_job.R` | uppercase terminal statuses |
-| `R/utils.R` | `.job_obj_guard()` `job_id()` hint |
+| `R/utils-pkg.R` | `.job_obj_guard()` `job_id()` hint |
 | `R/defaults.R` | `getOption("hpcR.tracking_timeout", 10)` |
 | `R/compile_job.R` | `.get_system_file()` for the new layout |
 | `R/validate.R` | validate `track()` inputs (db path, timeout, tags) |
