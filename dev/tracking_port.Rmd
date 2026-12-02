@@ -1,0 +1,108 @@
+---
+title: "BrainGnomes to hpcR: tracking port"
+output:
+  html_document:
+    toc: true
+    toc_depth: 3
+---
+
+This document records how BrainGnomes' SQLite job tracking is being ported to
+hpcR. It distinguishes behavior retained from behavior intentionally redesigned.
+The [implementation plan](tracking_plan.Rmd) is the source of truth for scope
+and decisions; this crosswalk describes the current implementation as well as
+planned mappings.
+
+The port keeps SQLite as the first backend, but replaces BrainGnomes' collection
+of SQLite helpers with backend-dispatched S7 generics. The current branch
+implements the tracking classes, core SQLite operations, and dependency
+cascade. `track()` integration with `submit()`, compute-side hooks, status
+reconciliation, and the user-facing `status()` API remain later work.
+
+## Terminology and status vocabulary
+
+| BrainGnomes term or value | hpcR term or value | Port decision |
+|---|---|---|
+| `parent_id` / `child_level` | `upstream` / `downstream` dependency edges | Sequence dependencies are rows in `job_dependencies`, with a `signal` on each edge. `parent` / `child` is reserved for future sub-jobs; `child_level` is not carried over. |
+| `job_id` | `scheduler_job_id` | The scheduler's identifier is distinct from hpcR's `object_id` and the database's `row_id`. |
+| `STARTED` | `RUNNING` | Use one uppercase hpcR status vocabulary. |
+| `FAILED_BY_EXT` | `SKIPPED`, `reported_by = "INFERRED"` | A downstream job that cannot run is recorded as skipped, with its inferred provenance made explicit. |
+| Status source implicit in the caller | `reported_by`: `JOB`, `SCHEDULER`, or `INFERRED` | Store who established a status rather than inferring it from the update path. |
+| Sequence identifier attached to jobs | `sequence_id` | Retained for grouping; edges, not parent pointers or levels, represent dependency structure. |
+| “Pending” as a legacy status or query result | Non-terminal status, or `reported_by = "INFERRED"` | Keep inferred rows available for follow-up even when the inferred status is terminal. |
+
+hpcR's stored statuses are uppercase: `QUEUED`, `RUNNING`, `SUSPENDED`,
+`COMPLETED`, `FAILED`, `CANCELLED`, `SKIPPED`, `MISSING`, and `UNKNOWN`.
+`UNAVAILABLE` describes a failed scheduler query, not a stored row status.
+BrainGnomes values that already match this vocabulary retain their meaning.
+
+## Function-level crosswalk
+
+| BrainGnomes function | hpcR counterpart | Carried over | Changed or deferred |
+|---|---|---|---|
+| `create_tracking_db()` / `ensure_tracking_db_schema()` | `tracking_init()`; private schema helpers in `R/tracking.R` | Create the SQLite schema and make initialization repeatable. | hpcR uses a narrow schema and `PRAGMA user_version`; it refuses writes when the database version is newer than supported instead of incrementally widening the legacy table. |
+| `tracking_db_connect()` / `submit_sqlite_query()` | `.tracking_connect()` / `.tracking_with_transaction()` | DBI/RSQLite connections, a configurable busy timeout, and immediate transactions for writes. | Connection and transaction management are internal to the backend method rather than a public SQL helper API. |
+| `insert_tracked_job()` | `tracking_register(backend, jobs, edges, tags)` | Register submitted jobs with an initial `QUEUED` status. | Registration is batch-oriented and returns hpcR `row_id`s; sequence edges and submit-time tags are registered with the rows. Wiring registration into `submit()` is deferred. |
+| `add_tracked_job_parent()` | `tracking_register(..., edges = ...)` | Record relationships between tracked jobs. | Store directed upstream/downstream edges and each edge's dependency signal rather than assigning `parent_id` and `child_level`. |
+| `update_tracked_job_status()` | `tracking_update()` | Update status and optional exit code, end time, or note; support status compare-and-set. | Updates target `row_id`, record `reported_by`, and can request signal-aware cascade. The public generic returns whether exactly one row changed. |
+| `resolve_tracked_job_id()` | `tracking_resolve_id()` | Resolve a scheduler ID to its tracking row. | hpcR resolves the exact `(scheduler_name, scheduler_job_id)` pair and supports retrying the short-job race. BrainGnomes' fallback matching for alternate array-ID spellings is not currently ported. |
+| `get_tracked_job_status()` | `tracking_query()` | Read one job or a sequence of tracked rows. | Select by `row_id`, `object_id`, or `sequence_id`; return a list of row, dependency-edge, and tag tibbles. Parent/child query flags are replaced by explicit edge data. |
+| `pending_tracked_job_rows()` / `pending_tracked_job_clause()` | `tracking_pending()` | Select rows whose tracking state still needs follow-up. | hpcR uses its terminal vocabulary and `reported_by`; inferred `SKIPPED` rows remain pending for later reconciliation. |
+| `cascade_tracked_job_failure()` | `tracking_cascade()` and `tracking_update(..., cascade = TRUE)` | Recursively propagate dependency outcomes without overwriting running or already-terminal rows. | Follow dependency signals rather than all descendants of a parent. Affected queued rows become `SKIPPED` with `reported_by = "INFERRED"` and an explanatory note. |
+| `reconcile_tracked_jobs()` | `tracking_reconcile()` | Preserve reconciliation as a separate backend operation. | Only the generic interface exists at this stage; scheduler querying and repair logic are deferred. |
+| `inst/insert_tracked_job.R` | Registration from the eventual `submit()` tracking path | Keep submission-time registration close to the submitter. | The CLI insertion script is unnecessary once hpcR's R submitter registers rows directly. |
+| `inst/upd_job_status.R` | Planned `inst/bin/tracking_update.R` and `inst/shell/tracking_hooks.sh` | Keep compute-side status writes available to scheduler templates. | hpcR will use a small CLI wrapper and shell hooks with failure fallbacks; this integration is not implemented yet. |
+| `inst/add_parent.R` | Planned child-registration CLI for phase 2 | Support relationships created after a job starts. | Reserved for sub-jobs, not sequence dependencies; the phase-2 design uses no `child_level`. |
+
+## Table and column changes
+
+The legacy tracking table combined job state, scheduler metadata, dependency
+fields, serialized job objects, and later-added contract and output-manifest
+columns. hpcR separates submission rows from relationships and tags.
+
+| BrainGnomes column or structure | hpcR column or structure | Notes |
+|---|---|---|
+| `id` | `row_id` | Internal database key. |
+| `job_id` | `scheduler_job_id` | Scheduler-assigned identifier; unique with `scheduler_name`. |
+| `scheduler` | `scheduler_name` | Explicitly named as the scheduler identity. |
+| `job_name` | `job_name` | Retained as a readable label. |
+| `sequence_id` | `sequence_id` | Retained for sequence-level queries. |
+| `parent_id` | `job_dependencies.upstream_row` / `downstream_row` | One parent pointer becomes a many-edge dependency relation. |
+| `child_level` | — | Removed for sequence tracking; dependency semantics live on each edge. |
+| `time_submitted`, `time_started`, `time_ended` | `submit_time`, `start_time`, `end_time` | Renamed for consistency. hpcR timestamps are ISO-8601 UTC text. |
+| `status` | `status` | Retained as a field, with uppercase values and the hpcR vocabulary. |
+| Caller context | `reported_by` | New provenance column: `JOB`, `SCHEDULER`, or `INFERRED`. |
+| `job_obj` BLOB | — | Not carried over; job objects are not serialized into the tracking database. |
+| Tag-like metadata embedded in wide rows | `job_tags` table | Key/value tags are stored separately and associated with a tracking row. |
+| — | `tracking_events` table | Supports idempotent application of future fallback/breadcrumb events. |
+
+The hpcR v1 schema also reserves `parent_row` for future sub-jobs. It is not
+used for `%->%` sequence dependencies. The legacy contract, runtime-receipt,
+and output-manifest fields are outside the current port scope.
+
+## Dependency behavior
+
+BrainGnomes uses a recursive relationship through `parent_id`; the port uses
+`job_dependencies` and evaluates the signal on each edge. The current hpcR
+cascade applies these rules:
+
+| Edge signal | Upstream outcome that makes the downstream job unsatisfiable |
+|---|---|
+| `afterok`, `aftercorr` | `FAILED` or `CANCELLED`; an already inferred `SKIPPED` also propagates through a dependent chain. |
+| `afternotok` | `COMPLETED`; an inferred `SKIPPED` also cannot satisfy the dependency. |
+| `afterany`, `after`, `afterburstbuffer` | No cascade. |
+
+Only downstream rows still in `QUEUED` are changed. Rows already `RUNNING` or
+terminal are preserved. This replaces BrainGnomes' `FAILED_BY_EXT` propagation
+with `SKIPPED` and records that result as inferred rather than observed.
+
+## Retained design principles
+
+The port retains SQLite, a busy timeout, `BEGIN IMMEDIATE` for writes,
+compare-and-set updates, and short-job retry support for resolving scheduler
+IDs. It retains reconciliation as a distinct operation from ordinary status
+updates and cascade. It does not carry over BrainGnomes' serialized `job_obj`
+column, its wide evolving table, or its contract and output-manifest features.
+
+For further implementation decisions and planned work, see
+[`tracking_plan.Rmd`](tracking_plan.Rmd), especially its BrainGnomes reference,
+data model, dependency cascade, and build-order sections.
