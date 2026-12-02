@@ -42,7 +42,7 @@ packages(package_names = NULL, install = NULL, install_library = NULL)
 
 libraries(job = NULL, user = NULL, site = NULL)
 
-sequencing(upstream_names = NULL, upstream_ids = NULL)
+sequencing(upstream_names = NULL, upstream_ids = NULL, wait_signal = "afterok")
 
 settings(print_session_info = NULL, print_environment = NULL)
 }
@@ -118,6 +118,11 @@ when jobs are subsequently added a job sequence object. See
 \item{upstream_ids}{A character vector. The scheduler IDs of the jobs on
 which this job depends to run. Scheduler IDs are only available after a job
 has been submitted.}
+
+\item{wait_signal}{A character string specifying the scheduler dependency
+signal. One of \code{"afterok"}, \code{"after"}, \code{"afterany"},
+\code{"afterburstbuffer"}, \code{"aftercorr"}, or \code{"afternotok"}.
+Default: \code{"afterok"}.}
 
 \item{print_session_info}{If \code{TRUE}, print the \code{sessionInfo()} and
 \code{Sys.info()} in the output file when the job starts. Useful for

@@ -761,6 +761,19 @@ validate_property <- function(
   upstream_names <- value$upstream_names
   upstream_ids <- value$upstream_ids
   scheduler_name <- value$scheduler_name
+  valid_wait_signals <- c(
+    "afterok", "after", "afterany", "afterburstbuffer", "aftercorr",
+    "afternotok"
+  )
+  if (!.is_missing(value$wait_signal) && !checkmate::test_choice(
+    value$wait_signal,
+    choices = valid_wait_signals
+  )) {
+    notify(
+      "{.field wait_signal} must be one of {.or {.val {valid_wait_signals}}}.",
+      call = .call
+    )
+  }
   if (.is_missing(upstream_names) && .is_missing(upstream_ids)) {
     if (settings$allow_missing) return(invisible())
     notify(

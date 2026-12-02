@@ -22,6 +22,89 @@ S7::method(`+`, list(class_job, class_job_update)) <- function(e1, e2) {
   .update_job(e1, e2, use_default_settings = TRUE)
 }
 
+S7::method(`+`, list(class_job_sequence, class_job_update)) <- function(
+  e1, e2
+) {
+  .call <- e2@.update_call
+  node_objects <- e1@sequence_graph@node_objects
+  overwritten <- list()
+
+  for (node_id in names(node_objects)) {
+    job <- node_objects[[node_id]]
+    properties <- .job_update_overwritten(job, e2)
+    if (length(properties)) {
+      overwritten[[node_id]] <- properties
+    }
+    node_objects[[node_id]] <- .update_job(
+      e1 = job,
+      e2 = e2,
+      warn_overwrite = FALSE,
+      use_default_settings = TRUE
+    )
+  }
+
+  has_lock <- ".locked" %in% S7::prop_names(e1)
+  if (has_lock) {
+    old_lock <- e1@.locked
+    e1@.locked <- FALSE
+    on.exit(e1@.locked <- old_lock, add = TRUE)
+  }
+  e1@sequence_graph@node_objects <- node_objects
+
+  tracking_db <- .resolve_tracking_db(e1, .call = .call)
+  if (!is.null(tracking_db)) {
+    for (node_id in names(node_objects)) {
+      if (!is.null(node_objects[[node_id]]@.tracking)) {
+        node_objects[[node_id]] <- .tracking_set_db(
+          node_objects[[node_id]],
+          tracking_db
+        )
+      }
+    }
+    e1@sequence_graph@node_objects <- node_objects
+  }
+
+  if (length(overwritten)) {
+    labels <- vapply(names(overwritten), function(node_id) {
+      label <- e1@sequence_graph@node_labels[[node_id]]
+      if (!length(label) || is.na(label) || !nzchar(label)) {
+        label <- node_objects[[node_id]]@job_name
+      }
+      if (!length(label) || is.na(label) || !nzchar(label)) {
+        label <- node_id
+      }
+      paste0(label, " (", paste(overwritten[[node_id]], collapse = ", "), ")")
+    }, character(1))
+    cli::cli_warn(
+      "Existing settings were overwritten for sequence job{?s}: {.list {labels}}.",
+      call = .call
+    )
+  }
+
+  e1
+}
+
+#' Identify overwritten properties without emitting a per-job warning.
+#' @noRd
+.job_update_overwritten <- function(job, update) {
+  updates <- update@updates
+  updates <- updates[as.logical(vapply(updates, length, integer(1)))]
+  overwritten <- character()
+
+  for (property in names(updates)) {
+    result <- .update_value(
+      old_value = S7::prop(job, property),
+      new_value = updates[[property]],
+      property = property,
+      overwrite = TRUE,
+      .call = update@.update_call
+    )
+    overwritten <- c(overwritten, result$overwritten)
+  }
+
+  unique(overwritten)
+}
+
 #' Internal function to update a job by adding a class_job_update object
 #' and validate properties
 #' @param e1 The job object to be updated

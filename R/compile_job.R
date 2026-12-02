@@ -236,6 +236,14 @@ S7::method(compile, S7::class_any) <- function(x) {
   control <- list()
   if (job@scheduler@scheduler_name != "local") {
     control$scheduler_arguments <- .get_scheduler_arguments(job)
+    if (length(job@scheduler@sequencing@upstream_ids)) {
+      wait_signal <- job@scheduler@sequencing@wait_signal
+      control$wait_signal <- if (length(wait_signal)) {
+        wait_signal
+      } else {
+        "afterok"
+      }
+    }
   }
   control
 }

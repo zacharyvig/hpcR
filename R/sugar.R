@@ -79,6 +79,10 @@
 #' @param upstream_ids A character vector. The scheduler IDs of the jobs on
 #' which this job depends to run. Scheduler IDs are only available after a job
 #' has been submitted.
+#' @param wait_signal A character string specifying the scheduler dependency
+#' signal. One of \code{"afterok"}, \code{"after"}, \code{"afterany"},
+#' \code{"afterburstbuffer"}, \code{"aftercorr"}, or \code{"afternotok"}.
+#' Default: \code{"afterok"}.
 #' @param print_session_info If \code{TRUE}, print the \code{sessionInfo()} and
 #' \code{Sys.info()} in the output file when the job starts. Useful for
 #' debugging problems with the compute environment or R installation. Default:
@@ -266,11 +270,16 @@ libraries <- function(
 
 #' @rdname build_job
 #' @export
-sequencing <- function(upstream_names = NULL, upstream_ids = NULL) {
+sequencing <- function(
+  upstream_names = NULL,
+  upstream_ids = NULL,
+  wait_signal = "afterok"
+) {
   value <- list(
     sequencing = list(
       upstream_names = as.character(upstream_names),
-      upstream_ids = as.character(upstream_ids)
+      upstream_ids = as.character(upstream_ids),
+      wait_signal = as.character(wait_signal)
     )
   )
   class_job_update(updates = list(scheduler = value))
@@ -291,11 +300,14 @@ settings <- function(
 
 #' Add tracking settings to a job
 #'
-#' Adds optional tracking configuration to a job. Database path resolution and
-#' registration happen when tracking is integrated with submission.
+#' Adds optional tracking configuration to a job. When \code{db} is \code{NULL},
+#' the path is derived from the job directory (or the current working directory
+#' if none is set) and job name. Sequences use the first tracked root job's
+#' directory and name so all tracked members share one database.
 #'
 #' @param db Optional path to a SQLite tracking database. If `NULL`, hpcR will
-#'   derive the default path from the job directory.
+#'   derive \code{<job_directory>/.hpcR/hpcR_<job_name>.sqlite}, using the
+#'   current working directory when no job directory is set.
 #' @param timeout Optional non-negative database busy timeout in seconds. If
 #'   `NULL`, the package default is used.
 #' @param cascade Whether terminal outcomes should cascade through dependent

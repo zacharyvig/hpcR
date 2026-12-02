@@ -27,7 +27,7 @@ test_that("SQLite tracking generics initialize and register jobs, edges, and tag
     backend,
     jobs,
     edges = edges,
-    tags = list(upstream = list(subject = "01"))
+    tags = list(upstream = list(subject = "01", run = 2L, complete = TRUE))
   )
 
   expect_identical(names(row_ids), c("upstream", "downstream"))
@@ -38,8 +38,10 @@ test_that("SQLite tracking generics initialize and register jobs, edges, and tag
   expect_identical(result$rows$reported_by, c("JOB", "JOB"))
   expect_equal(nrow(result$edges), 1L)
   expect_identical(result$edges$signal, "afterok")
-  expect_identical(result$tags$key, "subject")
-  expect_identical(result$tags$value, "01")
+  expect_setequal(
+    paste(result$tags$key, result$tags$value, sep = "="),
+    c("subject=01", "run=2", "complete=TRUE")
+  )
 })
 
 test_that("tracking updates use compare-and-set and resolve scheduler IDs", {

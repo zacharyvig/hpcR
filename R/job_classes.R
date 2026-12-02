@@ -159,16 +159,19 @@ class_pb_sequencing <- S7::new_class(
   parent = class_property_block,
   properties = list(
     upstream_names = S7::class_character,
-    upstream_ids = S7::class_character
+    upstream_ids = S7::class_character,
+    wait_signal = S7::class_character
   ),
   constructor = function(
     upstream_names = character(0),
-    upstream_ids = character(0)
+    upstream_ids = character(0),
+    wait_signal = character(0)
   ) {
     S7::new_object(
       S7::S7_object(),
       upstream_names = unique(upstream_names),
-      upstream_ids = unique(upstream_ids)
+      upstream_ids = unique(upstream_ids),
+      wait_signal = wait_signal
     )
   }
 )

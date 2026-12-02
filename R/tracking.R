@@ -382,6 +382,152 @@ tracking_reconcile <- S7::new_generic(
   do.call(rbind, rows)
 }
 
+.tracking_db_name <- function(job) {
+  job_directory <- job@job_directory@path
+  if (!length(job_directory)) {
+    job_directory <- getwd()
+  }
+
+  job_name <- if (length(job@job_name)) {
+    job@job_name
+  } else {
+    .get_default_job_name()
+  }
+  file_name <- gsub("[^A-Za-z0-9._-]", "_", job_name)
+
+  file.path(
+    path.expand(job_directory),
+    ".hpcR",
+    paste0("hpcR_", file_name, ".sqlite")
+  )
+}
+
+.normalize_tracking_db_path <- function(path) {
+  normalizePath(path.expand(path), winslash = "/", mustWork = FALSE)
+}
+
+.tracking_set_db <- function(job, path) {
+  tracking <- job@.tracking
+  tracking@db <- path
+  .update_job(
+    e1 = job,
+    e2 = class_job_update(updates = list(.tracking = tracking)),
+    warn_overwrite = FALSE,
+    use_default_settings = TRUE
+  )
+}
+
+.resolve_tracking_db <- function(x, .call = rlang::caller_call()) {
+  if (is_job(x)) {
+    if (is.null(x@.tracking)) {
+      return(NULL)
+    }
+
+    path <- x@.tracking@db
+    if (is.null(path)) {
+      path <- .tracking_db_name(x)
+    }
+    return(.normalize_tracking_db_path(path))
+  }
+
+  if (!is_job_sequence(x)) {
+    cli::cli_abort(
+      "Expected a job or job sequence when resolving a tracking database.",
+      call = .call,
+      .internal = TRUE
+    )
+  }
+
+  graph <- x@sequence_graph
+  node_ids <- names(graph@node_objects)
+  tracked_ids <- node_ids[vapply(
+    graph@node_objects,
+    function(job) !is.null(job@.tracking),
+    logical(1)
+  )]
+  if (!length(tracked_ids)) {
+    return(NULL)
+  }
+
+  explicit_ids <- tracked_ids[vapply(
+    tracked_ids,
+    function(node_id) !is.null(graph@node_objects[[node_id]]@.tracking@db),
+    logical(1)
+  )]
+  if (length(explicit_ids)) {
+    paths <- vapply(
+      explicit_ids,
+      function(node_id) {
+        .normalize_tracking_db_path(
+          graph@node_objects[[node_id]]@.tracking@db
+        )
+      },
+      character(1)
+    )
+    if (length(unique(paths)) > 1L) {
+      labels <- graph@node_labels[explicit_ids]
+      labels[is.na(labels) | !nzchar(labels)] <- explicit_ids[
+        is.na(labels) | !nzchar(labels)
+      ]
+      conflicts <- paste0(labels, " -> ", paths)
+      cli::cli_abort(
+        c(
+          "Tracked jobs in this sequence specify different explicit databases.",
+          "x" = "A sequence must use one tracking database: {.list {conflicts}}."
+        ),
+        call = .call
+      )
+    }
+    return(unname(paths[[1]]))
+  }
+
+  root_ids <- graph@start_nodes[graph@start_nodes %in% tracked_ids]
+  root_id <- if (length(root_ids)) root_ids[[1]] else tracked_ids[[1]]
+  path <- .normalize_tracking_db_path(
+    .tracking_db_name(graph@node_objects[[root_id]])
+  )
+  cli::cli_inform(
+    "Tracked jobs in this sequence will use {.path {path}}.",
+    call = .call
+  )
+  path
+}
+
+.tracking_sequence_edges <- function(sequence) {
+  graph <- sequence@sequence_graph
+  edges <- graph@edges
+  if (!nrow(edges)) {
+    return(data.frame(
+      upstream_object_id = character(),
+      downstream_object_id = character(),
+      signal = character(),
+      stringsAsFactors = FALSE
+    ))
+  }
+
+  signals <- vapply(edges$to, function(node_id) {
+    signal <- graph@node_objects[[node_id]]@scheduler@sequencing@wait_signal
+    if (!length(signal)) {
+      return("afterok")
+    }
+    if (length(signal) != 1L || is.na(signal)) {
+      cli::cli_abort(
+        "A sequence edge has an invalid {.field wait_signal}.",
+        call = NULL,
+        .internal = TRUE
+      )
+    }
+    signal
+  }, character(1))
+
+  data.frame(
+    upstream_object_id = edges$from,
+    downstream_object_id = edges$to,
+    signal = signals,
+    stringsAsFactors = FALSE
+  )
+}
+
 S7::method(tracking_init, class_tracking_sqlite) <- function(backend) {
   parent <- dirname(backend@db)
   if (!dir.exists(parent)) {

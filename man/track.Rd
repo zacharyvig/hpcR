@@ -8,7 +8,8 @@ track(db = NULL, timeout = NULL, cascade = TRUE, tags = NULL)
 }
 \arguments{
 \item{db}{Optional path to a SQLite tracking database. If `NULL`, hpcR will
-derive the default path from the job directory.}
+derive \code{<job_directory>/.hpcR/hpcR_<job_name>.sqlite}, using the
+current working directory when no job directory is set.}
 
 \item{timeout}{Optional non-negative database busy timeout in seconds. If
 `NULL`, the package default is used.}
@@ -24,8 +25,10 @@ database storage.}
 A job update that sets the job's internal tracking configuration.
 }
 \description{
-Adds optional tracking configuration to a job. Database path resolution and
-registration happen when tracking is integrated with submission.
+Adds optional tracking configuration to a job. When \code{db} is \code{NULL},
+the path is derived from the job directory (or the current working directory
+if none is set) and job name. Sequences use the first tracked root job's
+directory and name so all tracked members share one database.
 }
 \examples{
 rjob("preprocess") + track()
