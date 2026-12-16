@@ -14,10 +14,10 @@ check_job_status(
 )
 }
 \arguments{
-\item{job_ids}{A numeric or character vector of job IDs (Slurm/TORQUE) or
+\item{job_ids}{A character vector of job IDs (Slurm/TORQUE) or
 process IDS (local) to query.}
 
-\item{user}{Optional character vector of username(s) used to filter processes
+\item{user}{Optional username used to filter processes
 by owner.}
 
 \item{scheduler_name}{Which scheduler to use for status query. Options are
@@ -34,36 +34,31 @@ Details.}
 \item{.call}{The calling environment, used for error messages.}
 }
 \value{
-A data frame with the status information of the queried job(s).
-Columns may vary depending on \code{columns} argument specification in
-\code{control}.
+A character vector of states named by ID, or a data frame if
+\code{standardize_output = FALSE}. A failed query yields \code{UNAVAILABLE}.
+A successful query with no matching scheduler record yields \code{MISSING}.
 }
 \description{
-\code{check_job_status} returns a data frame with requested job
-information including status.
+Query local processes, Slurm accounting or TORQUE/PBS.
 }
 \details{
 {
-\code{check_job_status} is useful for checking the status of local jobs
-launched via background processes or system calls, particularly in scripting 
-or pipeline execution.
+Slurm queries use \code{sacct} in batches of up to 200 IDs. An array
+parent summarizes observed tasks, ignoring job steps. An active or
+unknown task keeps the array from reporting a terminal result. Query
+a specific task with an ID such as \code{"123_4"}. With
+\code{standardize_output = FALSE}, aggregate rows show standardized
+states and counts in \code{QueryDetail}. TORQUE queries use \code{qstat}
+and fall back to \code{tracejob} for expired records.
 
-\code{check_job_status(scheduler = "slurm")} submits via \code{sacct}.
-\code{check_job_status(scheduler = "torque")} submits via \code{qselect}.
-
-\code{check_job_status(scheduler = "local")} is platform-dependent and
-intended for UNIX-like systems, submiting via \code{ps}. If a PID does not
-appear in the \code{ps} output, it is assumed to have completed and its
-\code{STAT} value will be set to\code{"C"}. For running or sleeping
-processes, \code{STAT} reflects the current process reported by the OS.
-
-Columns of the output names are harmonized across systems (e.g., renaming
-\code{S} to \code{STAT} and \code{COMMAND} to \code{COMM} if present). It
-uses [data.table::fread()] to parse output.
+Local jobs launched in this R session use process handles and real exit
+codes. Other PIDs rely on \code{ps} on Unix-like systems. An absent
+external PID is assumed to have finished successfully.
 
 The \code{control} argument can include additional, scheduler-specific
 arguments as a named list:
 \describe{
+   \item{\code{query_timeout}}{Maximum seconds per Slurm query (default 15).}
    \item{\code{columns}}{
      A character vector of scheduler-specific columns to include in
      the output. The default for Slurm is \code{c("jobid", "submit",

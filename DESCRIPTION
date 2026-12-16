@@ -19,6 +19,7 @@ Imports:
     S7,
     tools,
     methods,
+    processx,
     purrr,
     tibble,
     utils

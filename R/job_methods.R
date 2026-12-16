@@ -108,6 +108,16 @@ S7::method(submit, class_job_sequence) <- function(x) {
   # validate sequence for submission
   .validate_sequence_graph(graph = graph, .call = .call)
 
+  # Preflight every member before launching the first branch. A PID or
+  # scheduler ID only has meaning on its own backend.
+  schedulers <- vapply(graph@node_objects, function(job) {
+    .validate_job(job, stage = "submit", .call = .call)
+    job@scheduler@scheduler_name
+  }, character(1))
+  if (any(schedulers[graph@edges$from] != schedulers[graph@edges$to])) {
+    cli::cli_abort("Dependent jobs must use the same scheduler.", call = .call)
+  }
+
   # keep track of submission ids (as opposed to object ids)
   submitted_ids <- character(0)
 
@@ -117,9 +127,8 @@ S7::method(submit, class_job_sequence) <- function(x) {
   # ---------------------------------------------------------------------------
   # Submit until every node has been submitted.
   #
-  # This loop does not wait for jobs to finish. It only waits for the
-  # submission process to produce the scheduler ID needed by downstream jobs.
-  # The scheduler itself handles execution-time dependencies.
+  # Cluster submissions need only the upstream scheduler IDs. Local
+  # submissions wait for upstream exit results in .submit_to_local().
   # ---------------------------------------------------------------------------
 
   while (length(pending)) {
@@ -197,7 +206,8 @@ S7::method(submit, class_job_sequence) <- function(x) {
       }
 
       # submit the job
-      scheduler_id <- job_id(submit(job))
+      submitted_job <- submit(job)
+      scheduler_id <- if (!is.null(submitted_job)) job_id(submitted_job)
 
       if (is.null(scheduler_id) || !length(scheduler_id)) {
         # failed submissions/NULL ids should be handled by invoke_system,
@@ -212,7 +222,7 @@ S7::method(submit, class_job_sequence) <- function(x) {
       }
 
       scheduler_id <- as.character(scheduler_id)
-      if (length(scheduler_id) != 1L || is.na(scheduler_id)) {
+      if (length(scheduler_id) != 1L || is.na(scheduler_id) || !nzchar(scheduler_id)) {
         cli::cli_abort(
           c(
             "Submission of job {.code {node_id}} returned an invalid scheduler ID.",

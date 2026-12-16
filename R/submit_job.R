@@ -13,12 +13,20 @@
 #'    }
 #'    \item{\code{scheduler_arguments}}{
 #'    An optional character vector of arguments to be included in
-#'    the scheduling command. On TORQUE, these will typically begin with '-l'
-#'    such as '-l wall_time=10:00:00'.
+#'    the scheduling command. Quote spaces inside an option string or pass
+#'    a separate value element, e.g. \code{c("--comment", "two words")}.
+#'    Use \code{upstream} and \code{env_variables} for dependencies and
+#'    exports. Options that suppress IDs or block submission are rejected.
+#'    Later Slurm settings override earlier job names, node and task counts,
+#'    time, memory, partition, account and array specifications. Slurm
+#'    submission ignores inherited SBATCH_WAIT, SBATCH_EXPORT and
+#'    SBATCH_DEPENDENCY settings in the scheduler client.
+#'    With Slurm dependencies, hpcR adds \code{--kill-on-invalid-dep=yes}
+#'    unless explicitly overridden with \code{--kill-on-invalid-dep=no}.
 #'    }
 #'    \item{\code{wait_signal}}{
 #'    (For TORQUE or Slurm schedulers) The signal that should
-#'    indicate that parent jobs have finished. Default: 'afterok'
+#'    specify the upstream dependency condition. Default: 'afterok'
 #'    }
 #'    \item{\code{repolling_interval}}{
 #'    (For local jobs) The number of seconds to wait
@@ -44,7 +52,8 @@
 #' or issue a warning (\code{FALSE}) if the job submission fails. Default:
 #' FALSE (i.e., issue a warning).
 #' @param upstream An optional character string of jobs or process ids that
-#' should complete before this job is executed.
+#' should complete before this job is executed. A failed local upstream job
+#' prevents the dependent job from starting.
 #' @param env_variables An optional named character vector containing
 #' environment variables and their values to be passed to the \code{script} at
 #' execution time. This is handled by the '-v' directive on TORQUE clusters and
@@ -54,11 +63,13 @@
 #' environment variable to the compute node at runtime, use NA as the value of
 #' the element in \code{env_variables}. See examples.
 #' @param echo Whether to echo the job submission command to the terminal at the
-#' time it is scheduled. Default: \code{TRUE}
+#' time it is scheduled. Environment values are omitted. Default: \code{FALSE}
 #' @param control A list of additional, scheduler-specific arguments. See
 #' details.
 #'
 #' @return A character string containing the job ID of the scheduled job.
+#' If submission is unconfirmed, returns \code{NULL} with a warning or throws
+#' an error if \code{fail_on_error = TRUE}. Check the queue before retrying.
 #'
 #' @examplesIf interactive() && nzchar(Sys.which("sbatch"))
 #' job_id <- submit_job(input = "my_script.R", scheduler_name = "slurm")
@@ -119,6 +130,14 @@ submit_job  <- function(
   .call = rlang::caller_call()
 ) {
 
+  if (length(env_variables)) {
+    keys <- names(env_variables)
+    if (is.null(keys) || anyDuplicated(keys) ||
+        !all(grepl("^[A-Za-z_][A-Za-z0-9_]*$", keys))) {
+      cli::cli_abort("Supply unique environment variable names.", call = .call)
+    }
+  }
+
   # get submit function
   submit_function <- switch(
     scheduler_name,
@@ -175,92 +194,43 @@ submit_job  <- function(
 
   wait_signal <- match.arg(wait_signal)
 
-  # validate arguments unique to HPC submission
-  checkmate::assert_string(scheduler_arguments, null.ok = TRUE)
+  checkmate::assert_character(scheduler_arguments, null.ok = TRUE, any.missing = FALSE)
   checkmate::assert_flag(export_all)
+  slurm <- scheduler_name == "slurm"
+  push_command <- if (slurm) "sbatch" else "qsub"
+  scheduler_arguments <- .scheduler_options(scheduler_arguments, slurm)
 
-  if (isTRUE(export_all)) {
-    # directive to export all environment variables to script
-    if (scheduler_name == "slurm") {
-      env_variables <- c(ALL = NA, env_variables)
-    } else if (scheduler_name == "torque") {
-      scheduler_arguments <- c("-V", scheduler_arguments)
-    } else {
-      cli::cli_warn(
-        paste("{.code export_all} is currently not supported for scheduler",
-              "{.code {scheduler_name}}"),
-        "Manually exporting via {.code scheduler_arguments} is recommended.",
-        call = .call
-      )
+  # Forward names, so commas in values (including lists of R packages)
+  # never become scheduler delimiters or appear in the echoed command.
+  keys <- names(env_variables)
+  if (slurm) {
+    if (export_all) keys <- c("ALL", keys)
+    if (length(keys)) {
+      scheduler_arguments <- c(scheduler_arguments, paste0("--export=", paste(keys, collapse = ",")))
     }
+  } else {
+    if (export_all) scheduler_arguments <- c(scheduler_arguments, "-V")
+    if (length(keys)) scheduler_arguments <- c(scheduler_arguments, "-v", paste(keys, collapse = ","))
   }
 
-  if (!is.null(scheduler_arguments) && length(scheduler_arguments) > 0) {
-    # scheduler arguments are pasted together with spaces
-    # arguments like '--mem=5g' and '-n 12' are not handled differently
-    scheduler_arguments <- paste(scheduler_arguments, collapse = " ")
-  }
-
-  if (!is.null(env_variables) && length(env_variables) > 0) {
-    export_directive <- switch(
-      scheduler_name,
-      "slurm" = "--export=",
-      "torque" = "-v ",
-      cli::cli_warn(
-        paste("{.code env_variables} is currently not supported for scheduler",
-              "{.code {scheduler_name}}"),
-        "Manually exporting via {.code scheduler_arguments} is recommended.",
-        call = .call
-      )
-    )
-    checkmate::assert_true(
-      length(names(env_variables)) == length(env_variables)
-    )
-    env_variables <- paste0(
-      export_directive,
-      paste(.paste_args(env_variables), collapse = ",")
-    )
-    scheduler_arguments <- paste(scheduler_arguments, env_variables)
-  }
-
-  if (!is.null(upstream) && length(upstream) > 0) {
-    # multiple jobs are separated by colons
-    jcomb <- paste(upstream, collapse = ":")
-    dependency_directive <- switch(
-      scheduler_name,
-      "slurm" = "--dependency=",
-      "torque" = "-W depend=",
-      cli::cli_warn(
-        paste("{.code upstream} is currently not supported for scheduler",
-              "{.code {scheduler_name}}"),
-        paste("Manually handling dependencies via {.code scheduler_arguments}",
-              "is recommended."),
-        call = .call
-      )
-    )
-    scheduler_arguments <- paste0(
-      scheduler_arguments, " ", dependency_directive,
-      wait_signal, ":", jcomb
-    )
-  }
-
-  if (!exists("push_command")) {
-    push_command <- switch(
-      scheduler_name,
-      "slurm" = "sbatch",
-      "torque" = "qsub",
-      cli::cli_warn(
-        "No push command defined for scheduler {.code {scheduler_name}}",
-        "You can manually supply via {.code push_command} in {.code ...}.",
-        call = .call
-      )
-    )
+  if (length(upstream)) {
+    checkmate::assert_character(upstream, any.missing = FALSE, min.chars = 1)
+    dependency <- paste(c(wait_signal, unique(upstream)), collapse = ":")
+    if (slurm) {
+      scheduler_arguments <- c(scheduler_arguments, paste0("--dependency=", dependency))
+      if (!any(grepl("^--kill-on-invalid-dep(=|$)", scheduler_arguments))) {
+        scheduler_arguments <- c(scheduler_arguments, "--kill-on-invalid-dep=yes")
+      }
+    } else {
+      scheduler_arguments <- c(scheduler_arguments, "-W", paste0("depend=", dependency))
+    }
   }
 
   job_id <- .invoke_system_hpc(
     input = input,
     input_type = input_type,
     push_command = push_command,
+    env_variables = env_variables,
     scheduler_arguments = scheduler_arguments,
     fail_on_error = fail_on_error,
     echo = echo
@@ -288,28 +258,6 @@ submit_job  <- function(
   # ensure local submission is supported on the current platform
   .assert_local_supported()
 
-  # in case scheduler arguments are passed via ...
-  if (exists("scheduler_arguments")) {
-    cli::cli_warn(
-      "Ignoring scheduler arguments for sh/local execution", .call = .call
-    )
-  }
-
-  if (!is.null(env_variables) && length(env_variables) > 0) {
-    scheduler_arguments <- paste(
-      sapply(.paste_args(env_variables), function(x) {
-        # variables without values treated differently by local
-        ifelse(
-          grepl("=", x, fixed = TRUE),
-          x, paste0(x, "=\"$", x, "\"")
-        )
-      }),
-      collapse = " "
-    )
-  } else {
-    scheduler_arguments <- NULL
-  }
-
   # manually wait for dependencies for local
   if (!is.null(upstream) && length(upstream) > 0) {
     cli::cli_inform(
@@ -320,10 +268,13 @@ submit_job  <- function(
       .call = .call
     )
     # wait parameters are validated inside `wait_for_job()`
-    wait_for_job(
+    succeeded <- wait_for_job(
       upstream, repolling_interval = repolling_interval,
       max_wait = max_wait, scheduler_name = "local"
     )
+    if (!succeeded) {
+      return(.submission_error("Upstream job failed. Local job was not started.", fail_on_error))
+    }
   }
 
   # if an R script file is provided, execute with Rscript --vanilla
@@ -339,10 +290,98 @@ submit_job  <- function(
     input = input,
     input_type = input_type,
     push_command = push_command,
-    scheduler_arguments = scheduler_arguments,
+    env_variables = env_variables,
     fail_on_error = fail_on_error,
     echo = echo
   )
 
   job_id
+}
+
+# Split option strings without shell expansion. A separate value element
+# (e.g. c("--comment", "two words")) is already one argument.
+.scheduler_tokens <- function(options) {
+  split_option <- function(option) {
+    if (!startsWith(option, "-") && !startsWith(option, "'") &&
+        !startsWith(option, '"')) return(option)
+    tokens <- character()
+    quote <- ""
+    escape <- FALSE
+    word <- NULL
+    for (ch in strsplit(option, "", fixed = TRUE)[[1L]]) {
+      if (escape) {
+        word <- paste0(word, ch)
+        escape <- FALSE
+      } else if (ch == "\\" && quote != "'") {
+        escape <- TRUE
+      } else if (ch == quote) {
+        quote <- ""
+      } else if (!nzchar(quote) && ch %in% c("'", '"')) {
+        quote <- ch
+        if (is.null(word)) word <- ""
+      } else if (!nzchar(quote) && grepl("[[:space:]]", ch)) {
+        tokens <- c(tokens, word)
+        word <- NULL
+      } else {
+        word <- paste0(word, ch)
+      }
+    }
+    if (escape || nzchar(quote)) cli::cli_abort("Unclosed quote or escape in scheduler arguments.")
+    c(tokens, word)
+  }
+  unname(unlist(lapply(options, split_option), use.names = FALSE))
+}
+
+# As in BrainGnomes, the scheduler must submit asynchronously and print
+# an ID. hpcR owns dependency and environment transfer options.
+.scheduler_options <- function(options, slurm) {
+  args <- .scheduler_tokens(options)
+  if (slurm) {
+    conflict <- grepl(
+      "^--(dependency|export|export-file|wrap|quiet|test-only|wait|help|version|usage)(=|$)|^-[dQW]",
+      args
+    )
+  } else {
+    conflict <- grepl("^-[vzI]|(^(-W)?|,)(depend|block|interactive)=", args)
+  }
+  if (any(conflict) || "--" %in% args) {
+    cli::cli_abort(paste(
+      "Scheduler options conflict with asynchronous submission.",
+      "Use upstream and env_variables for dependencies and exports."
+    ))
+  }
+  if (slurm) .merge_slurm_options(args) else args
+}
+
+# Resolve the options generated by hpcR and their aliases. Later explicit
+# settings win. Preserve unrelated and repeatable options in their original order.
+.merge_slurm_options <- function(args) {
+  aliases <- c(
+    "-N" = "--nodes", "-n" = "--ntasks", "-t" = "--time", "-J" = "--job-name",
+    "-p" = "--partition", "-a" = "--array", "-A" = "--account"
+  )
+  memory <- c("--mem", "--mem-per-cpu", "--mem-per-gpu")
+  keys <- c(names(aliases), aliases, memory, "--kill-on-invalid-dep")
+  keep <- rep(TRUE, length(args))
+  previous <- list()
+  i <- 1L
+  while (i <= length(args)) {
+    token <- args[[i]]
+    flag <- if (startsWith(token, "--")) sub("=.*$", "", token) else substr(token, 1, 2)
+    if (!flag %in% keys) {
+      i <- i + 1L
+      next
+    }
+    last <- i + as.integer(flag == token)
+    if (last > length(args) || (last > i && startsWith(args[[last]], "-")) ||
+        token == paste0(flag, "=") || !nzchar(args[[last]])) {
+      cli::cli_abort("Missing value for scheduler option {.code {flag}}.")
+    }
+    key <- if (flag %in% names(aliases)) aliases[[flag]] else flag
+    if (key %in% memory) key <- "memory"
+    keep[previous[[key]]] <- FALSE
+    previous[[key]] <- i:last
+    i <- last + 1L
+  }
+  args[keep]
 }

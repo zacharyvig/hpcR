@@ -25,7 +25,7 @@ Default: 24 hours (86,400 seconds)}
 
 \item{scheduler_name}{What scheduler is used for job execution. Options are
 'torque' and 'qsub' (aliases), 'slurm' and 'sbatch' (aliases), and 'local' or
-'sh' (aliases). Default: 'local'}
+'sh' (aliases). Default: 'slurm'}
 
 \item{quiet}{Logical. If \code{TRUE}, \code{wait_for_job} will not print out
 any status updates on jobs. If \code{FALSE}, the function prints out status
@@ -49,6 +49,10 @@ script that spawns sub jobs that need to be scheduled or complete before the
 parent script should continue.
 }
 \details{
+Each poll checks only unresolved IDs. Terminal outcomes are retained
+for this wait even if accounting records expire. Missing or unavailable
+results remain unresolved until a later poll or timeout.
+
 Note that for the \code{scheduler} argument, 'torque' and 'qsub' are aliases;
 'slurm' and 'sbatch' are aliases, and 'sh' and 'local' are aliases.
 }

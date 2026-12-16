@@ -1,4 +1,19 @@
-# hpcR (development version)
+# hpcR 0.1.0 (development version)
+
+## Concurrent jobs and dependencies
+
+* `scheduler()` accepts additional scheduler arguments, including Slurm array
+  limits. Dependent Slurm jobs request automatic cancellation for impossible
+  dependencies by default. Use `--kill-on-invalid-dep=no` to opt out.
+* Submission requires a unique scheduler ID. Options that interfere with
+  asynchronous submission are rejected. Environment values travel separately
+  from the argument list, preserving commas and spaces.
+* Slurm status checks summarize array tasks and query IDs in batches.
+  `wait_for_job()` retains terminal outcomes while polling unresolved jobs.
+  PBS jobs that have requeued keep their active state.
+* Local jobs use `processx` to retain exit results in the submitting session.
+  A failed upstream job now blocks local dependents. Inline jobs use separate
+  staged scripts and the same runner as file-based jobs.
 
 ## Job status
 

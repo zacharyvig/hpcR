@@ -178,6 +178,7 @@ class_pb_scheduler <- S7::new_class(
   parent = class_property_block,
   properties = list(
     scheduler_name = S7::class_character,
+    scheduler_arguments = S7::class_character,
     sequencing = class_pb_sequencing
   )
 )

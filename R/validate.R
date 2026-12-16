@@ -640,6 +640,12 @@ validate_property <- function(
     value = value$scheduler_name, .call = .call,
     settings = settings
   )
+  if (length(value$scheduler_arguments) && length(value$scheduler_name)) {
+    if (value$scheduler_name == "local") {
+      cli::cli_abort("Local jobs do not accept scheduler arguments.", call = .call)
+    }
+    .scheduler_options(value$scheduler_arguments, value$scheduler_name == "slurm")
+  }
   .validate_sequencing(
     value = value$sequencing, .call = .call,
     settings = .get_validator_defaults("sequencing")

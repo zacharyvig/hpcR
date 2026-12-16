@@ -34,6 +34,7 @@ test_that("submit_job dispatches to HPC submit", {
       input_type,
       push_command,
       scheduler_arguments,
+      env_variables,
       fail_on_error,
       echo
     ) {

@@ -28,7 +28,7 @@ code(code = NULL)
 
 job_directory(job_directory = NULL, create = FALSE)
 
-scheduler(scheduler_name = NULL)
+scheduler(scheduler_name = NULL, scheduler_arguments = NULL)
 
 resources(
   n_nodes = NULL,
@@ -69,6 +69,10 @@ it does not exist. Default: \code{FALSE}.}
 \item{scheduler_name}{A character string. The scheduler to be used for this
 job. Options are 'slurm' (or 'sbatch'), 'torque' (or 'qsub'), or 'local'
 (or 'sh').}
+
+\item{scheduler_arguments}{Optional character vector of additional Slurm or
+TORQUE options, e.g. \code{c("--partition=short", "--array=1-20\%4")}.
+These follow the generated resource directives. See \code{\link{submit_job}}.}
 
 \item{n_nodes}{A number or character string. The number of compute nodes
 to be requested on the scheduler.}

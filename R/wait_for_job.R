@@ -5,6 +5,10 @@
 #' script that spawns sub jobs that need to be scheduled or complete before the
 #' parent script should continue.
 #'
+#' Each poll checks only unresolved IDs. Terminal outcomes are retained
+#' for this wait even if accounting records expire. Missing or unavailable
+#' results remain unresolved until a later poll or timeout.
+#'
 #' Note that for the \code{scheduler} argument, 'torque' and 'qsub' are aliases;
 #' 'slurm' and 'sbatch' are aliases, and 'sh' and 'local' are aliases.
 #'
@@ -16,7 +20,7 @@
 #' Default: 24 hours (86,400 seconds)
 #' @param scheduler_name What scheduler is used for job execution. Options are
 #' 'torque' and 'qsub' (aliases), 'slurm' and 'sbatch' (aliases), and 'local' or
-#' 'sh' (aliases). Default: 'local'
+#' 'sh' (aliases). Default: 'slurm'
 #' @param quiet Logical. If \code{TRUE}, \code{wait_for_job} will not print out
 #' any status updates on jobs. If \code{FALSE}, the function prints out status
 #' updates for each tracked job so that the user knows what's holding up
@@ -51,7 +55,7 @@ wait_for_job <- function(
   scheduler_name <- standardize_scheduler_name(scheduler_name)
 
   # validate input
-  checkmate::assert_character(job_ids, min.len = 1, min.chars = 1)
+  checkmate::assert_character(job_ids, min.len = 1, min.chars = 1, any.missing = FALSE)
   checkmate::assert_number(repolling_interval, lower = 0.1, upper = 2e5)
   checkmate::assert_number(max_wait, lower = 1, upper = 60 * 60 * 24 * 21)
   checkmate::assert_logical(quiet)
@@ -82,62 +86,54 @@ wait_for_job <- function(
   .call = rlang::caller_env()
 ) {
 
-  # initialize loop variables
-  job_complete <- FALSE
+  job_ids <- unique(job_ids)
   wait_start <- Sys.time()
-  return_code <- NULL
-  terminal_statuses <- c("FAILED", "CANCELLED", "COMPLETED")
-  failure_statuses <- c("FAILED", "CANCELLED")
+  terminal <- c("FAILED", "CANCELLED", "COMPLETED")
+  states <- rep("UNKNOWN", length(job_ids))
+  names(states) <- job_ids
 
-  # start main loop
-  while (isFALSE(job_complete)) {
-    # get job status information
-    job_statuses <- .check_job_status(
-      job_ids, scheduler_name = scheduler_name, standardize_output = TRUE,
+  repeat {
+    # Completed records can expire while the rest of a batch is running.
+    pending <- job_ids[!states %in% terminal]
+    observed <- .check_job_status(
+      pending, scheduler_name = scheduler_name, standardize_output = TRUE,
       .call = .call
     )
-
-    # update wait time
-    wait_total <- as.numeric(
-      difftime(Sys.time(), wait_start, units = "secs")
-    )
-
-    if (isFALSE(quiet)) {
-      .give_status_update(
-        job_statuses, c(
-          "RUNNING", "QUEUED", "SUSPENDED", "MISSING", "UNAVAILABLE",
-          "CANCELLED"
-        )
-      )
-    }
-    if (wait_total > max_wait) {
-      if (isTRUE(stop_on_timeout)) {
-        cli::cli_abort(
-          paste(
-            "Maximum wait time: {max_wait} exceeded.",
-            "Stopping execution of parent script because something is wrong."
-          ),
-          call = .call
-        )
-      } else {
-        # if not stopping on timeout, return FALSE
-        return(FALSE)
-      }
-    } else if (all(job_statuses %in% terminal_statuses)) {
-      # drop out of the loop
-      job_complete <- TRUE
-      if (isFALSE(quiet)) {
-        cli::cli_inform(
-          "All jobs have finished."
-        )
-      }
-      # if any jobs failed or were cancelled, return FALSE; otherwise return TRUE
-      unsuccessful <- .give_status_update(job_statuses, failure_statuses)
-      return_code <- !any(unsuccessful)
+    if (is.character(observed) && length(observed) == length(pending)) {
+      states[pending] <- if (is.null(names(observed))) observed else observed[pending]
+      states[is.na(states)] <- "UNKNOWN"
     } else {
-      # wait and repoll jobs
-      Sys.sleep(repolling_interval)
+      states[pending] <- "UNAVAILABLE"
     }
+
+    elapsed <- as.numeric(difftime(Sys.time(), wait_start, units = "secs"))
+    if (elapsed >= max_wait) {
+      if (stop_on_timeout) {
+        cli::cli_abort("Maximum wait time: {max_wait} seconds exceeded.", call = .call)
+      }
+      return(FALSE)
+    }
+    if (all(states %in% terminal)) {
+      if (!quiet) {
+        cli::cli_inform("All jobs have finished.")
+        .give_status_update(states, c("FAILED", "CANCELLED"))
+      }
+      return(all(states == "COMPLETED"))
+    }
+    if (!quiet) {
+      .give_status_update(states, c("RUNNING", "QUEUED", "SUSPENDED", "MISSING", "UNAVAILABLE"))
+    }
+
+    interval <- min(repolling_interval, max_wait - elapsed)
+    # A known local process can wake us on exit, even for long intervals.
+    active <- job_ids[states == "RUNNING"]
+    if (scheduler_name == "local" && length(active)) {
+      job <- .local_jobs[[active[[1L]]]]
+      if (inherits(job, "process")) {
+        job$wait(timeout = ceiling(1000 * interval))
+        next
+      }
+    }
+    Sys.sleep(interval)
   }
-  return(unname(return_code))
 }

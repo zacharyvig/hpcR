@@ -51,6 +51,11 @@ S7::method(compile, S7::class_any) <- function(x) {
     job@input@input_value <- generated_script_path
   }
 
+  # Templates change directory before invoking R.
+  if (identical(job@input@input_type, "script") && file.exists(job@input@input_value)) {
+    job@input@input_value <- normalizePath(job@input@input_value)
+  }
+
   # gather upstream jobs if any
   upstream_ids <- job@scheduler@sequencing@upstream_ids
 
@@ -108,7 +113,7 @@ S7::method(compile, S7::class_any) <- function(x) {
     print_environment = job@.run_settings@print_environment
   )
   # script only environmental variables
-  if (identical(job@input@input_type, "script")) {
+  if (job@input@input_type %in% c("script", "code")) {
     vars <- c(
       vars,
       run_system_file = .get_system_file(
@@ -185,7 +190,7 @@ S7::method(compile, S7::class_any) <- function(x) {
       job@scheduler@scheduler_name, property, value
     )
   })
-  unlist(out)
+  c(unlist(out), job@scheduler@scheduler_arguments)
 }
 
 #' Internal function to convert job property to the corresponding scheduler
@@ -198,6 +203,10 @@ S7::method(compile, S7::class_any) <- function(x) {
   if (inherits(value, "hpcR::class_property_block")) {
     # this converts properties in block to a named list
     value <- S7::props(value)
+  }
+  # Keep generated names as a single argument when parsing option strings.
+  if (property == "job_name" && length(value) && grepl("[^[:alnum:]_.-]", value)) {
+    value <- shQuote(value, type = "sh")
   }
   if (scheduler_name == "slurm") {
     switch(
@@ -262,7 +271,12 @@ S7::method(compile, S7::class_any) <- function(x) {
   )
   generated_script_path <- .generate_staged_script_path(job)
   tryCatch(
-    writeLines(code_str, generated_script_path, useBytes = TRUE),
+    {
+      # Never truncate an already staged script on a shared filesystem.
+      connection <- file(generated_script_path, open = "wx")
+      on.exit(close(connection), add = TRUE)
+      writeLines(code_str, connection, useBytes = TRUE)
+    },
     error = function(e) {
       cli::cli_abort(
         "Failed to write code to generated script file: {.file {generated_script_path}}.",
@@ -312,17 +326,9 @@ S7::method(compile, S7::class_any) <- function(x) {
     )
   }
 
-  file.path(
-    job_dir,
-    paste0(
-      ".hpcR_generated_",
-      .sanitize_file_component(job_name),
-      "_",
-      format(Sys.time(), "%Y%m%d%H%M%S"),
-      "_",
-      paste(sample(c(letters, 0:9), 6, replace = TRUE), collapse = ""),
-      ".R"
-    )
+  tempfile(
+    pattern = paste0(".hpcR_generated_", .sanitize_file_component(job_name), "_"),
+    tmpdir = job_dir, fileext = ".R"
   )
 }
 
@@ -367,10 +373,7 @@ S7::method(compile, S7::class_any) <- function(x) {
     )
   }
   
-  dir <- file.path(
-    wd,
-    paste0(".hpcR_generated_", format(Sys.time(), "%Y%m%d%H%M%S"))
-  )
+  dir <- tempfile(".hpcR_generated_", tmpdir = wd)
 
   ok <- dir.create(dir, recursive = TRUE, showWarnings = FALSE)
 

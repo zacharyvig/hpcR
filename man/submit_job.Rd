@@ -35,7 +35,8 @@ or issue a warning (\code{FALSE}) if the job submission fails. Default:
 FALSE (i.e., issue a warning).}
 
 \item{upstream}{An optional character string of jobs or process ids that
-should complete before this job is executed.}
+should complete before this job is executed. A failed local upstream job
+prevents the dependent job from starting.}
 
 \item{env_variables}{An optional named character vector containing
 environment variables and their values to be passed to the \code{script} at
@@ -47,13 +48,15 @@ environment variable to the compute node at runtime, use NA as the value of
 the element in \code{env_variables}. See examples.}
 
 \item{echo}{Whether to echo the job submission command to the terminal at the
-time it is scheduled. Default: \code{TRUE}}
+time it is scheduled. Environment values are omitted. Default: \code{FALSE}}
 
 \item{control}{A list of additional, scheduler-specific arguments. See
 details.}
 }
 \value{
 A character string containing the job ID of the scheduled job.
+If submission is unconfirmed, returns \code{NULL} with a warning or throws
+an error if \code{fail_on_error = TRUE}. Check the queue before retrying.
 }
 \description{
 \code{submit_job} submits a single script or a single command
@@ -70,12 +73,20 @@ specific arguments as a named list:
    }
    \item{\code{scheduler_arguments}}{
    An optional character vector of arguments to be included in
-   the scheduling command. On TORQUE, these will typically begin with '-l'
-   such as '-l wall_time=10:00:00'.
+   the scheduling command. Quote spaces inside an option string or pass
+   a separate value element, e.g. \code{c("--comment", "two words")}.
+   Use \code{upstream} and \code{env_variables} for dependencies and
+   exports. Options that suppress IDs or block submission are rejected.
+   Later Slurm settings override earlier job names, node and task counts,
+   time, memory, partition, account and array specifications. Slurm
+   submission ignores inherited SBATCH_WAIT, SBATCH_EXPORT and
+   SBATCH_DEPENDENCY settings in the scheduler client.
+   With Slurm dependencies, hpcR adds \code{--kill-on-invalid-dep=yes}
+   unless explicitly overridden with \code{--kill-on-invalid-dep=no}.
    }
    \item{\code{wait_signal}}{
    (For TORQUE or Slurm schedulers) The signal that should
-   indicate that parent jobs have finished. Default: 'afterok'
+   specify the upstream dependency condition. Default: 'afterok'
    }
    \item{\code{repolling_interval}}{
    (For local jobs) The number of seconds to wait
