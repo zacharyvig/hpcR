@@ -103,11 +103,26 @@ with `SKIPPED` and records that result as inferred rather than observed.
 
 ## Retained design principles
 
-The port retains SQLite, a busy timeout, `BEGIN IMMEDIATE` for writes,
+The port uses SQLite with `BEGIN IMMEDIATE` for writes,
 compare-and-set updates, and short-job retry support for resolving scheduler
 IDs. It retains reconciliation as a distinct operation from ordinary status
 updates and cascade. It does not carry over BrainGnomes' serialized `job_obj`
 column, its wide evolving table, or its contract and output-manifest features.
+
+## SQLite contention
+
+The backend uses BrainGnomes' 40-second retry budget in place of the
+original plan's 10-second native busy timeout. An explicit backend timeout
+takes precedence over `options(hpcR.tracking_timeout = ...)`. Each native
+busy wait lasts at most 250 ms. A busy or locked operation releases its
+connection and retries with full jitter, doubling the maximum delay from
+0.5 seconds to a cap of 4 seconds. The loop stops after 40 attempts or when
+the budget expires.
+
+Keep transaction callbacks free of external side effects. A retry executes
+the whole callback again, including any compare-and-set checks. Reads use
+deferred transactions to keep related rows, edges and tags consistent.
+Polling for an unregistered job ID is separate from lock retries.
 
 For further implementation decisions and planned work, see
 [`tracking_plan.Rmd`](tracking_plan.Rmd), especially its BrainGnomes reference,

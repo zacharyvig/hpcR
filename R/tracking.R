@@ -5,11 +5,8 @@
 #' implementation to store and query job state (e.g., SQLite). The functions
 #' allow for registering jobs, updating their status, resolving scheduler job
 #' IDs, querying the tracking database, and cascading updates through dependent
-#' jobs. The tracking system is implemented internally when a job is build using
-#' \code{\link{build_job}} or \code{\link{build_job_sequence}} with the sugar
-#' function \code{track()}. However, the functions are also available for
-#' advanced users who want to implement their own tracking system or interact
-#' with the tracking database directly.
+#' jobs. Use \code{\link{track}} to configure tracking for a job or sequence.
+#' The backend functions below operate directly on a tracking database.
 #'
 #' @details Job tracking uses the terminology of "upstream" and "downstream"
 #' jobs to describe dependencies. An upstream job must complete before a
@@ -28,8 +25,20 @@
 #' \code{key}, and \code{value} columns or a named list of named tag lists,
 #' keyed by object ID.
 #'
-#' Query results are a list of three tibbles: \code{rows}, \code{edges}, and
-#' \code{tags}.
+#' Queries return three tibbles from the same SQLite snapshot, named
+#' \code{rows}, \code{edges}, and \code{tags}.
+#'
+#' SQLite retries busy or locked reads and entire rolled-back transactions
+#' on fresh connections. Each native lock wait is capped at 250 ms. Delays
+#' between attempts are random, with upper bounds of 0.5, 1, 2 and then
+#' 4 seconds. Tracking leaves R's random number stream unchanged.
+#'
+#' The backend timeout limits elapsed time for starting retries. It defaults
+#' to \code{getOption("hpcR.tracking_timeout", 40)} seconds. There are at most
+#' 40 attempts, including the initial one. Zero disables waiting and retries.
+#' Other errors propagate immediately. A successful query that finds no job
+#' in \code{tracking_resolve_id()} uses the separate \code{retries} and
+#' \code{wait} arguments, with a fresh contention budget for each lookup.
 #'
 #' @name tracking_generics
 #' @param backend A \code{class_tracking_backend} object.
@@ -47,8 +56,8 @@
 #' @param cascade Whether to cascade an update to dependent jobs.
 #' @param scheduler_job_id Scheduler-assigned job identifier.
 #' @param scheduler_name Optional scheduler name used to disambiguate IDs.
-#' @param retries Number of retries when resolving a scheduler ID.
-#' @param wait Delay in seconds between resolution attempts.
+#' @param retries Number of extra lookups for a scheduler ID not yet registered.
+#' @param wait Delay in seconds between these lookups.
 #' @param sequence_id Optional sequence identifier used to select rows.
 #' @param object_id Optional hpcR object identifier used to select a row.
 #' @param dry_run Whether reconciliation should only report proposed actions.
@@ -145,9 +154,46 @@ tracking_reconcile <- S7::new_generic(
   )
 }
 
-.tracking_set_busy_timeout <- function(connection, backend) {
-  timeout_ms <- as.integer(backend@timeout * 1000)
-  RSQLite::sqliteSetBusyHandler(connection, timeout_ms)
+# Only retry SQLite contention. In particular, schema, constraint and I/O
+# errors must reach the caller immediately with the original condition.
+.tracking_is_busy <- function(error) {
+  grepl(
+    paste0(
+      "^database (table |schema )?is (locked|busy)(:|$)|",
+      "^SQLITE_(BUSY|LOCKED)(_[A-Z0-9]+)*\\b"
+    ),
+    conditionMessage(error), ignore.case = TRUE, perl = TRUE
+  )
+}
+
+# Use 28 random bits from a version 4 UUID. Workers can share an R seed,
+# and tracking must not advance the user's random stream.
+.tracking_jitter <- function(upper) {
+  bits <- substr(uuid::UUIDgenerate(use.time = FALSE), 1L, 7L)
+  upper * strtoi(bits, base = 16L) / 16^7
+}
+
+# Adapted from BrainGnomes retry_sqlite_busy(). Only call with a read or
+# a complete transaction that rolls back and disconnects before returning
+# an error. The elapsed-time budget limits retries, not successful SQL.
+.tracking_retry <- function(timeout, action) {
+  checkmate::assert_number(timeout, lower = 0, finite = TRUE)
+  deadline <- proc.time()[["elapsed"]] + timeout
+  for (attempt in seq_len(40L)) {
+    error <- tryCatch(return(action(deadline)), error = identity)
+    remaining <- deadline - proc.time()[["elapsed"]]
+    if (!.tracking_is_busy(error) || attempt == 40L || remaining <= 0) {
+      stop(error)
+    }
+    upper <- min(0.5 * 2^(attempt - 1L), 4, remaining)
+    Sys.sleep(.tracking_jitter(upper))
+    if (proc.time()[["elapsed"]] >= deadline) stop(error)
+  }
+}
+
+.tracking_set_busy_timeout <- function(connection, deadline) {
+  remaining <- max(0, deadline - proc.time()[["elapsed"]])
+  RSQLite::sqliteSetBusyHandler(connection, as.integer(min(0.25, remaining) * 1000))
 }
 
 .tracking_now <- function() {
@@ -209,32 +255,48 @@ tracking_reconcile <- S7::new_generic(
   ")
 }
 
-.tracking_with_transaction <- function(backend, code) {
-  connection <- .tracking_connect(backend)
-  on.exit(DBI::dbDisconnect(connection), add = TRUE)
-  .tracking_set_busy_timeout(connection, backend)
-  DBI::dbExecute(connection, "PRAGMA foreign_keys = ON")
-  DBI::dbExecute(connection, "BEGIN IMMEDIATE")
-  committed <- FALSE
-  on.exit({
-    if (!committed) {
-      try(DBI::dbRollback(connection), silent = TRUE)
+# Each attempt gets a fresh connection. A deferred read transaction keeps
+# rows, edges and tags in one snapshot without reserving a write lock.
+.tracking_with_transaction <- function(backend, code, write = TRUE) {
+  timeout <- backend@timeout
+  if (!length(timeout)) timeout <- getOption("hpcR.tracking_timeout", 40)
+  .tracking_retry(timeout, function(deadline) {
+    connection <- .tracking_connect(backend)
+    # Cleanup errors must never replay a transaction that already committed.
+    on.exit(tryCatch(
+      DBI::dbDisconnect(connection),
+      error = function(e) cli::cli_abort("Could not close tracking database.", parent = e)
+    ))
+    .tracking_set_busy_timeout(connection, deadline)
+    if (write) DBI::dbExecute(connection, "PRAGMA foreign_keys = ON")
+    DBI::dbExecute(connection, if (write) "BEGIN IMMEDIATE" else "BEGIN")
+    committed <- FALSE
+    on.exit({
+      if (!committed) {
+        # SQLite can already have rolled back on a statement error.
+        try(DBI::dbRollback(connection), silent = TRUE)
+      }
+    }, add = TRUE, after = FALSE)
+
+    if (write) {
+      version <- DBI::dbGetQuery(connection, "PRAGMA user_version")[[1]]
+      if (version > .tracking_schema_version) {
+        cli::cli_abort(
+          paste0(
+            "Tracking database schema version ", version,
+            " is newer than supported version ", .tracking_schema_version, "."
+          ),
+          call = NULL
+        )
+      }
     }
-  }, add = TRUE)
-  version <- DBI::dbGetQuery(connection, "PRAGMA user_version")[[1]]
-  if (version > .tracking_schema_version) {
-    cli::cli_abort(
-      paste0(
-        "Tracking database schema version ", version,
-        " is newer than supported version ", .tracking_schema_version, "."
-      ),
-      call = NULL
-    )
-  }
-  result <- force(code)(connection)
-  DBI::dbCommit(connection)
-  committed <- TRUE
-  result
+    result <- code(connection)
+    # A concurrent reader can still block the upgrade to an exclusive lock.
+    if (write) .tracking_set_busy_timeout(connection, deadline)
+    DBI::dbCommit(connection)
+    committed <- TRUE
+    result
+  })
 }
 
 .tracking_cascade_connection <- function(connection, row_id) {
@@ -624,9 +686,9 @@ S7::method(tracking_register, class_tracking_sqlite) <- function(
   }
   tags <- .tracking_normalize_tags(tags)
   now <- .tracking_now()
-  row_ids <- stats::setNames(integer(nrow(jobs)), jobs$object_id)
-
   .tracking_with_transaction(backend, function(connection) {
+    # Row IDs from a rolled-back attempt must never escape the transaction.
+    row_ids <- stats::setNames(integer(nrow(jobs)), jobs$object_id)
     for (i in seq_len(nrow(jobs))) {
       value <- function(name, default = NA) {
         if (name %in% names(jobs)) jobs[[name]][[i]] else default
@@ -658,7 +720,7 @@ S7::method(tracking_register, class_tracking_sqlite) <- function(
           now
         )
       )
-      row_ids[[i]] <<- DBI::dbGetQuery(
+      row_ids[[i]] <- DBI::dbGetQuery(
         connection,
         "SELECT last_insert_rowid() AS row_id"
       )$row_id[[1]]
@@ -715,8 +777,8 @@ S7::method(tracking_register, class_tracking_sqlite) <- function(
         )
       )
     }
+    row_ids
   })
-  row_ids
 }
 
 S7::method(tracking_update, class_tracking_sqlite) <- function(
@@ -784,21 +846,18 @@ S7::method(tracking_resolve_id, class_tracking_sqlite) <- function(
       call = rlang::caller_call()
     )
   }
-  connection <- .tracking_connect(backend)
-  on.exit(DBI::dbDisconnect(connection), add = TRUE)
-  .tracking_set_busy_timeout(connection, backend)
+  query <- "SELECT row_id FROM job_tracking WHERE scheduler_job_id = ?"
+  params <- list(scheduler_job_id)
+  if (!is.null(scheduler_name)) {
+    query <- paste(query, "AND scheduler_name = ?")
+    params <- c(params, list(scheduler_name))
+  }
+  # Polling for a not-yet-registered job is distinct from lock contention.
+  # Release the read snapshot before waiting for the submitter.
   for (attempt in seq_len(as.integer(retries) + 1L)) {
-    query <- paste(
-      "SELECT row_id FROM job_tracking WHERE scheduler_job_id = ?"
-    )
-    params <- list(scheduler_job_id)
-    if (!is.null(scheduler_name)) {
-      query <- paste(query, "AND scheduler_name = ?")
-      params <- c(params, list(scheduler_name))
-    }
-    rows <- DBI::dbGetQuery(
-      connection, paste(query, "LIMIT 2"), params = params
-    )
+    rows <- .tracking_with_transaction(backend, function(connection) {
+      DBI::dbGetQuery(connection, paste(query, "LIMIT 2"), params = params)
+    }, write = FALSE)
     if (nrow(rows) > 1L) {
       cli::cli_abort(
         "Scheduler job ID is ambiguous; supply {.arg scheduler_name}.",
@@ -825,9 +884,12 @@ S7::method(tracking_query, class_tracking_sqlite) <- function(
       call = rlang::caller_call()
     )
   }
-  connection <- .tracking_connect(backend)
-  on.exit(DBI::dbDisconnect(connection), add = TRUE)
-  .tracking_set_busy_timeout(connection, backend)
+  .tracking_with_transaction(backend, function(connection) {
+    .tracking_query_connection(connection, selectors, selected)
+  }, write = FALSE)
+}
+
+.tracking_query_connection <- function(connection, selectors, selected) {
   query <- "SELECT * FROM job_tracking"
   params <- list()
   selector <- names(selectors)[selected]
@@ -882,18 +944,17 @@ S7::method(tracking_query, class_tracking_sqlite) <- function(
 }
 
 S7::method(tracking_pending, class_tracking_sqlite) <- function(backend) {
-  connection <- .tracking_connect(backend)
-  on.exit(DBI::dbDisconnect(connection), add = TRUE)
-  .tracking_set_busy_timeout(connection, backend)
-  tibble::as_tibble(DBI::dbGetQuery(
-    connection,
-    paste(
-      "SELECT * FROM job_tracking",
-      "WHERE UPPER(TRIM(status)) NOT IN",
-      "('COMPLETED', 'FAILED', 'CANCELLED', 'SKIPPED')",
-      "OR UPPER(TRIM(reported_by)) = 'INFERRED'"
-    )
-  ))
+  .tracking_with_transaction(backend, function(connection) {
+    tibble::as_tibble(DBI::dbGetQuery(
+      connection,
+      paste(
+        "SELECT * FROM job_tracking",
+        "WHERE UPPER(TRIM(status)) NOT IN",
+        "('COMPLETED', 'FAILED', 'CANCELLED', 'SKIPPED')",
+        "OR UPPER(TRIM(reported_by)) = 'INFERRED'"
+      )
+    ))
+  }, write = FALSE)
 }
 
 S7::method(tracking_cascade, class_tracking_sqlite) <- function(
