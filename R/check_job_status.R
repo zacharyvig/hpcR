@@ -1,29 +1,24 @@
 #' Check the status of a job running on an HPC or locally
 #'
-#' @description \code{check_job_status} returns a data frame with requested job
-#' information including status.
+#' @description Query local processes, Slurm accounting or TORQUE/PBS.
 #'
 #' @details {
-#' \code{check_job_status} is useful for checking the status of local jobs
-#' launched via background processes or system calls, particularly in scripting 
-#' or pipeline execution.
+#' Slurm queries use \code{sacct} in batches of up to 200 IDs. An array
+#' parent summarizes observed tasks, ignoring job steps. An active or
+#' unknown task keeps the array from reporting a terminal result. Query
+#' a specific task with an ID such as \code{"123_4"}. With
+#' \code{standardize_output = FALSE}, aggregate rows show standardized
+#' states and counts in \code{QueryDetail}. TORQUE queries use \code{qstat}
+#' and fall back to \code{tracejob} for expired records.
 #'
-#' \code{check_job_status(scheduler = "slurm")} submits via \code{sacct}.
-#' \code{check_job_status(scheduler = "torque")} submits via \code{qselect}.
-#'
-#' \code{check_job_status(scheduler = "local")} is platform-dependent and
-#' intended for UNIX-like systems, submiting via \code{ps}. If a PID does not
-#' appear in the \code{ps} output, it is assumed to have completed and its
-#' \code{STAT} value will be set to\code{"C"}. For running or sleeping
-#' processes, \code{STAT} reflects the current process reported by the OS.
-#'
-#' Columns of the output names are harmonized across systems (e.g., renaming
-#' \code{S} to \code{STAT} and \code{COMMAND} to \code{COMM} if present). It
-#' uses [data.table::fread()] to parse output.
+#' Local jobs launched in this R session use process handles and real exit
+#' codes. Other PIDs rely on \code{ps} on Unix-like systems. An absent
+#' external PID is assumed to have finished successfully.
 #'
 #' The \code{control} argument can include additional, scheduler-specific
 #' arguments as a named list:
 #' \describe{
+#'    \item{\code{query_timeout}}{Maximum seconds per Slurm query (default 15).}
 #'    \item{\code{columns}}{
 #'      A character vector of scheduler-specific columns to include in
 #'      the output. The default for Slurm is \code{c("jobid", "submit",
@@ -34,9 +29,9 @@
 #'  }
 #' }
 #'
-#' @param job_ids A numeric or character vector of job IDs (Slurm/TORQUE) or
+#' @param job_ids A character vector of job IDs (Slurm/TORQUE) or
 #' process IDS (local) to query.
-#' @param user Optional character vector of username(s) used to filter processes
+#' @param user Optional username used to filter processes
 #' by owner.
 #' @param scheduler_name Which scheduler to use for status query. Options are
 #' 'torque' and 'qsub' (aliases), 'slurm' and 'sbatch' (aliases), and 'local'
@@ -48,9 +43,9 @@
 #' Details.
 #' @param .call The calling environment, used for error messages.
 #'
-#' @return A data frame with the status information of the queried job(s).
-#' Columns may vary depending on \code{columns} argument specification in
-#' \code{control}.
+#' @return A character vector of states named by ID, or a data frame if
+#' \code{standardize_output = FALSE}. A failed query yields \code{UNAVAILABLE}.
+#' A successful query with no matching scheduler record yields \code{MISSING}.
 #'
 #' @examplesIf interactive() && nzchar(Sys.which("sacct"))
 #' check_job_status(scheduler = "slurm", job_ids = "16346781")
@@ -72,7 +67,7 @@ check_job_status <- function(
   scheduler_name <- standardize_scheduler_name(scheduler_name)
 
   # validate input
-  checkmate::assert_character(job_ids, min.len = 1)
+  checkmate::assert_character(job_ids, min.len = 1, min.chars = 1, any.missing = FALSE, null.ok = TRUE)
   checkmate::assert_string(user, null.ok = TRUE)
   checkmate::assert_flag(standardize_output)
   checkmate::assert_list(control, null.ok = TRUE)
@@ -167,79 +162,136 @@ get_default_status_columns <- function(
   )
 }
 
-#' Internal function for getting slurm job status
+# Bound scheduler client calls, keeping failures distinct from empty results.
+.scheduler_query <- function(command, args, timeout = 15, env = NULL) {
+  result <- tryCatch(
+    processx::run(command, args, timeout = timeout, env = env, error_on_status = FALSE),
+    error = identity
+  )
+  if (inherits(result, "error")) {
+    return(structure(conditionMessage(result), status = 1L))
+  }
+  if (!isTRUE(result$status == 0L)) {
+    return(structure(c(result$stderr, result$stdout), status = result$status))
+  }
+  strsplit(result$stdout, "\n", fixed = TRUE)[[1L]]
+}
+
+#' Query Slurm accounting in bounded batches, preserving request order.
 #' @noRd
 .check_job_status_slurm <- function(
   job_ids = NULL,
   user = NULL,
   standardize_output = TRUE,
   columns = get_default_status_columns("slurm"),
+  query_timeout = 15,
+  .task_history = NULL,
   .call = rlang::caller_env(),
   ...
 ) {
-
-  build_arg <- function(obj, directive) {
-    if (!is.null(obj)) {
-      paste(directive, paste(obj, collapse = ","))
-    } else {
-      ""
-    }
-  }
-
-  job_id_string <- build_arg(job_ids, "-j")
-  user_string <- build_arg(user, "-u")
-
-  # check columns input
+  checkmate::assert_number(query_timeout, lower = 0.1, finite = TRUE)
   columns <- tolower(columns)
   checkmate::assert_subset(columns, get_default_status_columns("slurm"))
   checkmate::assert_true(all(c("jobid", "state") %in% columns))
-  sacct_format <- paste(columns, collapse = ",")
+  columns[columns == "jobid"] <- "jobid%100"
+  columns[columns == "state"] <- "state%40"
+  args <- c("--array", "-X", "-P", "-o", paste(columns, collapse = ","))
+  if (!is.null(user)) args <- c(args, "-u", user)
 
-  # calls sacct with a job list
-  # -P specifies a parsable output separated by pipes
-  # -X avoids printing subsidiary jobs within each job id
-  command <- paste(job_id_string, user_string, "-X -P -o", sacct_format)
-  result <- system2("sacct", args = command, stdout = TRUE)
-
-  # handle non-zero exit status -- return empty data
-  if (!is.null(attr(result, "status"))) {
-    cli::cli_warn(
-      c("sacct call generated non-zero exit status",
-        "Command: sacct {command}"),
-      call = .call
+  query <- function(ids) {
+    if (length(ids)) args <- c(args, "-j", paste(unique(ids), collapse = ","))
+    lines <- .scheduler_query(
+      "sacct", args, timeout = query_timeout,
+      env = c("current", SLURM_TIME_FORMAT = "standard")
     )
-    return(data.frame(JobID = job_ids, State = "UNAVAILABLE"))
+    if (!is.null(attr(lines, "status"))) stop("sacct query failed")
+    lines <- lines[nzchar(trimws(lines))]
+    if (!length(lines)) {
+      records <- data.frame(JobID = character(), State = character())
+    } else {
+      records <- utils::read.table(
+        text = lines, header = TRUE, sep = "|", quote = "", comment.char = "",
+        colClasses = "character", strip.white = TRUE, row.names = NULL
+      )
+      if (!all(c("JobID", "State") %in% names(records)) ||
+          "row.names" %in% names(records) || anyNA(records$JobID)) {
+        stop("Malformed sacct output")
+      }
+    }
+    .aggregate_slurm(records, ids, .task_history)
   }
 
-  # parse sacct output into data frame
-  df <- data.table::fread(text = result, data.table = FALSE)
-  df$JobID <- as.character(df$JobID)
-
-  if (is.null(job_ids)) {
-    merged_df <- df
-  } else {
-    base_df <- data.frame(JobID = job_ids, stringsAsFactors = FALSE)
-    # base R left join
-    merged_df <- merge(base_df, df, by = "JobID", all.x = TRUE)
+  batches <- if (is.null(job_ids)) list(NULL) else {
+    split(job_ids, ceiling(seq_along(job_ids) / 200))
   }
-  # fill in missing State values with "MISSING"
-  if ("State" %in% names(merged_df)) {
-    merged_df$State[is.na(merged_df$State)] <- "MISSING"
-  } else {
-    merged_df$State <- "MISSING"
-  }
-
-  out <- if (standardize_output) {
-    .standardize_statuses(merged_df, "slurm")
-  } else {
-    merged_df
-  }
-
-  out
+  results <- lapply(batches, function(ids) {
+    tryCatch(query(ids), error = function(e) {
+      cli::cli_warn("Slurm accounting unavailable. {conditionMessage(e)}", call = .call)
+      data.frame(JobID = if (is.null(ids)) NA_character_ else ids, State = "UNAVAILABLE")
+    })
+  })
+  out <- as.data.frame(data.table::rbindlist(results, use.names = TRUE, fill = TRUE))
+  if (standardize_output) .standardize_statuses(out, "slurm") else out
 }
 
-#' Internal function for getting TORQUE job stats
-#' @noRd
+# Adapted from BrainGnomes aggregate_slurm_job_status(). An allocation
+# waits for every observed task, including after another task has failed.
+.aggregate_slurm <- function(records, ids, task_history = NULL) {
+  records <- records[!grepl("[.]", records$JobID), , drop = FALSE]
+  parent <- sub("_[0-9]+$", "", records$JobID)
+  if (is.null(ids)) ids <- unique(parent)
+  if (!length(ids)) return(records[FALSE, , drop = FALSE])
+  tasks <- which(parent != records$JobID)
+  arrays <- split(tasks, parent[tasks])
+  result <- records[match(ids, records$JobID), , drop = FALSE]
+  result$JobID <- ids
+  result$State[is.na(result$State) | !nzchar(result$State)] <- "MISSING"
+  result$QueryDetail <- NA_character_
+  precedence <- c("RUNNING", "QUEUED", "SUSPENDED", "UNAVAILABLE", "MISSING",
+                  "UNKNOWN", "FAILED", "CANCELLED", "COMPLETED")
+  for (i in seq_along(ids)) {
+    id <- ids[[i]]
+    previous <- task_history[[id]]
+    if (is.null(arrays[[id]])) {
+      # A terminal parent settles unfinished tasks, but cannot erase a
+      # specific task failure when the individual rows have expired.
+      if (length(previous) && .standardize_statuses(result[i, ], "slurm") == "COMPLETED") {
+        failures <- intersect(c("FAILED", "CANCELLED"), previous)
+        if (length(failures)) result$State[i] <- failures[[1L]]
+      }
+      next
+    }
+    observed <- records[arrays[[id]], , drop = FALSE]
+    states <- .standardize_statuses(observed, "slurm")
+    if (!is.null(task_history)) {
+      # Fresh evidence wins on requeue. Absent terminal tasks keep their
+      # outcome, while an absent unfinished task remains unresolved.
+      absent <- previous[!names(previous) %in% names(states)]
+      absent[!absent %in% c("COMPLETED", "CANCELLED", "FAILED")] <- "MISSING"
+      states <- c(states, absent)
+      task_history[[id]] <- states
+    }
+    counts <- table(states)
+    result[i, ] <- NA_character_
+    result$JobID[i] <- ids[[i]]
+    result$State[i] <- precedence[precedence %in% states][[1L]]
+    result$QueryDetail[i] <- paste(names(counts), as.integer(counts), sep = "=", collapse = ", ")
+    # Task-specific fields are not properties of the entire array.
+    for (column in intersect(c("Submit", "Start", "End"), names(records))) {
+      times <- observed[[column]]
+      known <- !is.na(times) & nzchar(times) & !times %in% c("Unknown", "None")
+      if (column == "End") {
+        if (all(known) && all(states %in% c("COMPLETED", "CANCELLED", "FAILED"))) {
+          result[[column]][i] <- max(times)
+        }
+      } else if (any(known)) {
+        result[[column]][i] <- min(times[known])
+      }
+    }
+  }
+  result
+}
+
 .check_job_status_torque <- function(
   job_ids = NULL,
   user = NULL,
@@ -274,32 +326,30 @@ get_default_status_columns <- function(
 #' Internal command wrapper for TORQUE qstat.
 #' @noRd
 .torque_qstat_full <- function(job_id) {
-  suppressWarnings(
-    system2("qstat", args = c("-f", job_id), stdout = TRUE, stderr = TRUE)
-  )
+  .scheduler_query("qstat", c("-f", job_id))
 }
 
-#' Internal command wrapper for TORQUE tracejob.
-#' @noRd
 .torque_tracejob <- function(job_id) {
-  suppressWarnings(
-    system2("tracejob", args = job_id, stdout = TRUE, stderr = TRUE)
-  )
+  .scheduler_query("tracejob", job_id)
 }
 
-#' Resolve one TORQUE job to hpcR's standardized scheduler states.
-#' @noRd
 .resolve_torque_job_status <- function(job_id) {
   qstat_output <- .torque_qstat_full(job_id)
   if (.status_command_succeeded(qstat_output)) {
     qstat_state <- .parse_torque_qstat_output(qstat_output)
-    if (!identical(qstat_state, "UNKNOWN")) {
+    if (!identical(qstat_state, "UNKNOWN") ||
+        any(grepl("^\\s*job_state\\s*=", qstat_output))) {
       return(
         data.frame(JobID = job_id, State = qstat_state, stringsAsFactors = FALSE)
       )
     }
   }
 
+  # A controller outage is not evidence that the job has expired.
+  if (!is.null(attr(qstat_output, "status")) &&
+      !any(grepl("unknown job|job .*not found", qstat_output, ignore.case = TRUE))) {
+    return(data.frame(JobID = job_id, State = "UNAVAILABLE"))
+  }
   trace_output <- .torque_tracejob(job_id)
   trace_state <- if (.status_command_succeeded(trace_output)) {
     .parse_torque_tracejob_output(trace_output)
@@ -319,8 +369,6 @@ get_default_status_columns <- function(
 #' @noRd
 .parse_torque_qstat_output <- function(output) {
   output <- paste(output, collapse = "\n")
-  if (.has_torque_cancel_evidence(output)) return("CANCELLED")
-
   job_state <- .parse_torque_field(output, "job_state")
   exit_status <- .parse_torque_field(output, "exit_status")
   if (identical(job_state, character(0))) return("UNKNOWN")
@@ -329,6 +377,7 @@ get_default_status_columns <- function(
     Q = "QUEUED",
     W = "QUEUED",
     H = "QUEUED",
+    B = "RUNNING",
     R = "RUNNING",
     E = "RUNNING",
     S = "SUSPENDED",
@@ -337,7 +386,10 @@ get_default_status_columns <- function(
   if (job_state %in% names(state_map)) {
     return(unname(state_map[[job_state]]))
   }
-  if (identical(job_state, "C")) {
+  # A requeued job can retain historical cancellation or exit information.
+  comment <- grep("^\\s*comment\\s*=", strsplit(output, "\n")[[1L]], value = TRUE)
+  if (any(.has_torque_cancel_evidence(comment))) return("CANCELLED")
+  if (job_state %in% c("C", "F")) {
     return(.map_torque_exit_status(exit_status))
   }
   "UNKNOWN"
@@ -399,8 +451,18 @@ get_default_status_columns <- function(
   # make sure local OS is supported
   .assert_local_supported()
 
-  job_ids <- utils::type.convert(job_ids, as.is = TRUE) # convert to integers
-  checkmate::assert_integerish(job_ids)
+  # A process launched here has a real exit status, even if ps already
+  # forgot the PID or is inaccessible on this machine.
+  local <- vapply(job_ids, .local_state, character(1), USE.NAMES = FALSE)
+  if (standardize_output && length(local) && !anyNA(local)) {
+    names(local) <- job_ids
+    return(local)
+  }
+
+  if (length(job_ids)) {
+    job_ids <- utils::type.convert(job_ids, as.is = TRUE)
+    checkmate::assert_integerish(job_ids)
+  }
 
   build_arg <- function(obj, directive) {
     if (!is.null(obj)) {
@@ -411,11 +473,14 @@ get_default_status_columns <- function(
   }
 
   job_id_string <- build_arg(job_ids, "-p")
-  user_string <- build_arg(user, "-u")
+  user_string <- build_arg(if (length(user)) shQuote(user), "-u")
 
   columns <- tolower(columns)
   checkmate::assert_subset(columns, get_default_status_columns("local"))
   checkmate::assert_true(all(c("pid", "state") %in% columns))
+  # xstat is unavailable on some Unix systems. Standardized queries
+  # need only two fields and avoid parsing commands that contain spaces.
+  if (standardize_output) columns <- c("pid", "state")
   ps_format <- paste(columns, collapse = ",")
 
   result <- suppressWarnings(
@@ -435,7 +500,7 @@ get_default_status_columns <- function(
     # body of output. This happens with lstart and start, avoid these for now.
     # header <- gregexpr("\\b", result[1], perl = T)
     # l2 <- gregexpr("\\b", result[2], perl=T)
-    df <- data.table::fread(text = result)
+    df <- data.table::fread(text = result, data.table = FALSE)
   }
 
   # fix difference in column naming between FreeBSD and *nux
@@ -449,8 +514,8 @@ get_default_status_columns <- function(
   } else {
     # Build full job ID frame, filling in missing jobs (completed/killed)
     base_df <- data.frame(PID = as.integer(job_ids), stringsAsFactors = FALSE)
-    # Full join in base R
-    merged_df <- merge(base_df, df, by = "PID", all = TRUE, sort = FALSE)
+    merged_df <- as.data.frame(df)[match(base_df$PID, df$PID), , drop = FALSE]
+    merged_df$PID <- base_df$PID
   }
 
   # Replace missing STAT values with "C", i.e., assume missing jobs have
@@ -461,6 +526,11 @@ get_default_status_columns <- function(
   } else {
     merged_df$STAT <- rep("C", nrow(merged_df))
   }
+
+  known <- local[match(merged_df$PID, job_ids)]
+  merged_df$STAT[known %in% "FAILED"] <- "X"
+  merged_df$STAT[known %in% "COMPLETED"] <- "C"
+  merged_df$STAT[known %in% "RUNNING" & merged_df$STAT == "C"] <- "R"
 
   out <- if (standardize_output) {
     .standardize_statuses(merged_df, "local")
@@ -556,8 +626,10 @@ get_default_status_columns <- function(
         .internal = TRUE
       )
     }
+    raw <- sub("[+[:space:]].*$", "", toupper(trimws(status_table$State)))
+    raw[is.na(raw) | !nzchar(raw)] <- "MISSING"
     state <- vapply(
-      status_table$State,
+      raw,
       function(x) {
         switch(
           x,
@@ -568,6 +640,11 @@ get_default_status_columns <- function(
           "FAILED" = "FAILED",
           "NODE_FAIL" = "FAILED",
           "OUT_OF_MEMORY" = "FAILED",
+          "QUEUED" = "QUEUED",
+          "CONFIGURING" = "QUEUED",
+          "RESIZING" = "QUEUED",
+          "COMPLETING" = "RUNNING",
+          "STOPPED" = "SUSPENDED",
           "PENDING" = "QUEUED",
           "PREEMPTED" = "FAILED",
           "RUNNING" = "RUNNING",
@@ -596,11 +673,13 @@ get_default_status_columns <- function(
         switch(
           x,
           "C" = "COMPLETED",
+          "D" = "RUNNING",
           "I" = "RUNNING", # idle/sleeping
           "R" = "RUNNING",
           "S" = "RUNNING", # sleeping
           "T" = "SUSPENDED",
           "U" = "RUNNING",
+          "X" = "FAILED",
           "Z" = "FAILED", # zombie
           "UNKNOWN"
         )
@@ -621,5 +700,7 @@ get_default_status_columns <- function(
       "Unsupported scheduler: {scheduler_name}", .internal = TRUE
     )
   }
+  ids <- if (scheduler_name %in% c("sh", "local")) status_table$PID else status_table$JobID
+  if (length(ids)) names(state) <- as.character(ids)
   state
 }

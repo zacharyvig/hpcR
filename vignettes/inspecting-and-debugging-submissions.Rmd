@@ -200,11 +200,27 @@ default.
 
 ## Diagnose Common Failures
 
-If submission fails before an ID is returned, confirm that the scheduler
-command is available, that your account is authorized to submit, and that your
-cluster's required settings are present. `rjob()` currently translates job
-name and resource properties into scheduler directives; site-specific options
-such as account, partition, and QoS are not job properties.
+If submission returns no unique ID, check the queue before retrying. The
+scheduler might have accepted the job even if its reply was lost. Confirm
+that the scheduler command is available and your account can submit jobs.
+
+Supply site options and concurrency limits through `scheduler()`. For example,
+this array runs up to four tasks at once. The script can read
+`Sys.getenv("ARRAY_ID")` to select the input for each task.
+
+```{r, eval=FALSE}
+array_job <- rjob("analysis") + script("analysis.R") +
+  scheduler("slurm", scheduler_arguments = c("--partition=short", "--array=1-20%4"))
+id <- job_id(submit(array_job))
+check_job_status(id, scheduler_name = "slurm", standardize_output = FALSE)
+check_job_status(paste0(id, "_3"), scheduler_name = "slurm")
+```
+
+The parent row includes counts of observed task states in `QueryDetail`.
+A failed task makes the array fail once all observed tasks have settled.
+For dependent Slurm jobs, hpcR requests automatic cancellation if a dependency
+becomes impossible. To keep such jobs queued for manual intervention, set
+`scheduler_arguments = "--kill-on-invalid-dep=no"` on the downstream job.
 
 If a job stays queued, inspect the scheduler's reason for waiting. Queue policy,
 available resources, requested wall time, and account or partition rules are

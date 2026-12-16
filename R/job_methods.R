@@ -25,6 +25,14 @@ NULL
 #' @param x An \link{hpcR} job or job sequence object.
 #' @return The submitted job or job sequence, with scheduler ID(s) recorded.
 #'   Use \code{\link{job_id}} to extract them.
+#' @details
+#' If submission stops after at least one job was accepted, \code{submit()}
+#' raises an \code{hpcr_partial_submission} error. Its \code{submitted_ids}
+#' field contains confirmed IDs named by job object ID. \code{failed_node}
+#' identifies the job whose submission stopped the sequence, and
+#' \code{not_attempted} lists untouched nodes. \code{schedulers} maps all
+#' object IDs to schedulers. Check the queue before retrying, since the
+#' scheduler may have accepted a job even when its reply was lost.
 #' @examples
 #' tmp_script <- tempfile(pattern = "my_script", fileext = ".R")
 #' writeLines("print('ok')", tmp_script)
@@ -40,6 +48,11 @@ NULL
 #'
 #' \dontrun{
 #' submit(my_job)
+#' workflow <- my_job %->% clone(my_job, "second")
+#' ids <- tryCatch(
+#'   job_id(submit(workflow)),
+#'   hpcr_partial_submission = function(e) e$submitted_ids
+#' )
 #' }
 #' @name submit
 #' @docType methods
@@ -108,6 +121,16 @@ S7::method(submit, class_job_sequence) <- function(x) {
   # validate sequence for submission
   .validate_sequence_graph(graph = graph, .call = .call)
 
+  # Preflight every member before launching the first branch. A PID or
+  # scheduler ID only has meaning on its own backend.
+  schedulers <- vapply(graph@node_objects, function(job) {
+    .validate_job(job, stage = "submit", .call = .call)
+    job@scheduler@scheduler_name
+  }, character(1))
+  if (any(schedulers[graph@edges$from] != schedulers[graph@edges$to])) {
+    cli::cli_abort("Dependent jobs must use the same scheduler.", call = .call)
+  }
+
   # keep track of submission ids (as opposed to object ids)
   submitted_ids <- character(0)
 
@@ -117,9 +140,8 @@ S7::method(submit, class_job_sequence) <- function(x) {
   # ---------------------------------------------------------------------------
   # Submit until every node has been submitted.
   #
-  # This loop does not wait for jobs to finish. It only waits for the
-  # submission process to produce the scheduler ID needed by downstream jobs.
-  # The scheduler itself handles execution-time dependencies.
+  # Cluster submissions need only the upstream scheduler IDs. Local
+  # submissions wait for upstream exit results in .submit_to_local().
   # ---------------------------------------------------------------------------
 
   while (length(pending)) {
@@ -157,70 +179,34 @@ S7::method(submit, class_job_sequence) <- function(x) {
     for (node_id in ready_nodes) {
       job <- graph@node_objects[[node_id]]
 
-      # upstream nodes for this job as object ids
       upstream_nodes <- graph@edges$from[graph@edges$to == node_id]
-      upstream_nodes <- unique(upstream_nodes)
+      dependency_ids <- unique(c(
+        job@scheduler@sequencing@upstream_ids,
+        unname(submitted_ids[upstream_nodes])
+      ))
 
-      # object ids -> submission ids conversion
-      graph_dependency_ids <- unname(
-        submitted_ids[upstream_nodes]
-      )
-
-      # other user-supplied dependency ids
-      external_dependency_ids <- job@scheduler@sequencing@upstream_ids
-      dependency_ids <- unique(
-        c(
-          external_dependency_ids,
-          graph_dependency_ids
-        )
-      )
-
-      # add scheduler dependency IDs to the job before submission.
-      if (length(dependency_ids)) {
-        update <- list(
-          scheduler = list(
-            sequencing = list(
-              upstream_ids = dependency_ids
-            )
+      scheduler_id <- tryCatch(
+        .submit_sequence_node(job, node_id, dependency_ids, .call),
+        error = function(e) {
+          if (!length(submitted_ids)) stop(e)
+          # The current ready batch can contain both accepted and untouched
+          # nodes, so derive the remainder from the acknowledged IDs.
+          remaining <- setdiff(node_ids, c(names(submitted_ids), node_id))
+          cli::cli_abort(
+            c(
+              "Sequence submission stopped at job {.code {node_id}}.",
+              "i" = "Already submitted IDs: {.val {unname(submitted_ids)}}.",
+              "!" = "Check the scheduler before retrying to avoid duplicate jobs."
+            ),
+            class = "hpcr_partial_submission",
+            submitted_ids = submitted_ids,
+            schedulers = schedulers,
+            failed_node = node_id,
+            not_attempted = remaining,
+            parent = e, call = .call
           )
-        )
-        job <- .update_job(
-          e1 = job,
-          e2 = class_job_update(
-            updates = update,
-            .update_call = .call
-          ),
-          warn_overwrite = FALSE,
-          overwrite = TRUE,
-          skip_validation = TRUE
-        )
-      }
-
-      # submit the job
-      scheduler_id <- job_id(submit(job))
-
-      if (is.null(scheduler_id) || !length(scheduler_id)) {
-        # failed submissions/NULL ids should be handled by invoke_system,
-        # but this guard is here just in case
-        cli::cli_abort(
-          c(
-            "Submission of job {.code {node_id}} returned no scheduler ID.",
-            "x" = "Downstream jobs cannot be submitted without this ID."
-          ),
-          call = .call
-        )
-      }
-
-      scheduler_id <- as.character(scheduler_id)
-      if (length(scheduler_id) != 1L || is.na(scheduler_id)) {
-        cli::cli_abort(
-          c(
-            "Submission of job {.code {node_id}} returned an invalid scheduler ID.",
-            "x" = "Expected one non-missing character value."
-          ),
-          call = .call
-        )
-      }
+        }
+      )
 
       # add scheduler id to running list
       submitted_ids[[node_id]] <- scheduler_id
@@ -239,6 +225,27 @@ S7::method(submit, class_job_sequence) <- function(x) {
 
 }
 
+#' Submit one node with resolved dependencies and require one acknowledgement.
+#' @noRd
+.submit_sequence_node <- function(job, node_id, dependency_ids, .call) {
+  if (length(dependency_ids)) {
+    update <- list(scheduler = list(sequencing = list(upstream_ids = dependency_ids)))
+    job <- .update_job(
+      job, class_job_update(updates = update, .update_call = .call),
+      warn_overwrite = FALSE, skip_validation = TRUE
+    )
+  }
+  submitted <- submit(job)
+  id <- if (!is.null(submitted)) job_id(submitted)
+  if (!length(id)) {
+    cli::cli_abort("Submission of job {.code {node_id}} returned no scheduler ID.", call = .call)
+  }
+  if (length(id) != 1L || is.na(id) || !nzchar(trimws(id))) {
+    cli::cli_abort("Submission of job {.code {node_id}} returned an invalid scheduler ID.", call = .call)
+  }
+  as.character(id)
+}
+
 S7::method(submit, S7::class_any) <- function(x) {
   cli::cli_abort(
     "Invalid object type for submission; must be a job or job sequence.",
@@ -251,6 +258,8 @@ S7::method(submit, S7::class_any) <- function(x) {
 #' \code{submit()} returns the submitted job (or job sequence).
 #' \code{job_id()} extracts the scheduler job ID(s) from it, for use with
 #' \code{\link{check_job_status}} and \code{\link{wait_for_job}}.
+#' Changing a job specification or extending a sequence clears submission
+#' data on the revised object. The original retains its IDs.
 #' @param x A submitted \link{hpcR} job or job sequence object.
 #' @return A scalar character scheduler ID for a job. For a job sequence, a
 #'   character vector of scheduler IDs named by the object IDs of the jobs in

@@ -2,7 +2,7 @@
 % Please edit documentation in R/invoke_system.R
 \name{invoke_system}
 \alias{invoke_system}
-\title{Invoke R's `system` for local commands}
+\title{Launch a local or scheduled job}
 \usage{
 invoke_system(
   input,
@@ -39,14 +39,12 @@ A character string of the job ID (for HPC submission) or process ID
 (for local submission). If submission fails, returns \code{NULL}.
 }
 \description{
-This function is a wrapper for R's native `system`/`system2`
-functions that throws error codes in a standardized format and returns the
-job ID/PID. It supports both HPC and local submission via the `where`
-argument.
+This low-level interface launches a process with
+\pkg{processx} and returns the job ID or PID.
 }
 \details{
-The function writes temporary stdout/stderr files to determine
-job IDs and error messages.
+Local jobs write to separate temporary output files. Scheduler
+clients must acknowledge a single job ID.
 }
 \examples{
 \dontshow{if (interactive() && nzchar(Sys.which("sbatch"))) withAutoprint(\{ # examplesIf}

@@ -279,6 +279,8 @@ branch <- function(...) {
     }, add = TRUE)
   }
 
+  # A changed graph has no submission of its own.
+  lhs@.submission <- class_job_sequence@properties[[".submission"]]$default
   lhs@sequence_graph@node_objects <- c(
     lhs@sequence_graph@node_objects,
     rhs_seq@sequence_graph@node_objects
@@ -383,6 +385,8 @@ branch <- function(...) {
   .check_duplicate_ids(sequences = list(lhs, rhs), .call = .call)
 
   # Merge nodes (objects and labels)
+  # A changed graph has no submission of its own.
+  lhs@.submission <- class_job_sequence@properties[[".submission"]]$default
   lhs@sequence_graph@node_objects <- c(
     lhs@sequence_graph@node_objects,
     rhs@sequence_graph@node_objects

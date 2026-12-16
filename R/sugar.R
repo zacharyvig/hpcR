@@ -43,6 +43,9 @@
 #' @param scheduler_name A character string. The scheduler to be used for this
 #' job. Options are 'slurm' (or 'sbatch'), 'torque' (or 'qsub'), or 'local'
 #' (or 'sh').
+#' @param scheduler_arguments Optional character vector of additional Slurm or
+#' TORQUE options, e.g. \code{c("--partition=short", "--array=1-20\%4")}.
+#' These follow the generated resource directives. See \code{\link{submit_job}}.
 #' @param n_nodes A number or character string. The number of compute nodes
 #' to be requested on the scheduler.
 #' @param n_cores A number or character string. The number of CPUs to be
@@ -205,8 +208,10 @@ job_directory <- function(job_directory = NULL, create = FALSE) {
 
 #' @rdname build_job
 #' @export
-scheduler <- function(scheduler_name = NULL) {
+scheduler <- function(scheduler_name = NULL, scheduler_arguments = NULL) {
+  checkmate::assert_character(scheduler_arguments, any.missing = FALSE, null.ok = TRUE)
   value <- list(
+    scheduler_arguments = as.character(scheduler_arguments),
     scheduler_name = as.character(
       standardize_scheduler_name(scheduler_name, strict = FALSE)
     )

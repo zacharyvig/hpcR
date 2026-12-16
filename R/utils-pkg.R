@@ -1,37 +1,15 @@
 #' Generate an id for internal use in job objects
 #' @noRd
-.generate_object_id <- function(type = c("job", "job_sequence"), n = 12L) {
+.generate_object_id <- function(type = c("job", "job_sequence")) {
   type <- match.arg(type)
   type_prefix <- switch(type,
     job = "hpcR_j_",
     job_sequence = "hpcR_s_"
   )
-  paste0(
-    type_prefix,
-    paste0(sample(c(letters, 0:9), size = n, replace = TRUE), collapse = "")
-  )
+  # Job construction must neither consume nor depend on the analysis RNG.
+  paste0(type_prefix, uuid::UUIDgenerate(use.time = FALSE))
 }
 
-
-#' Handle `variable=value` and `variable` combinations
-#' @noRd
-.paste_args <- function(str_vec) {
-  nms <- names(str_vec)
-  sapply(seq_along(str_vec), function(x) {
-    if (is.na(str_vec[x])) {
-      # in case of NA just return name
-      out <- nms[x]
-    } else {
-      # else return name and quoted argument separated by equal sign
-      val <- ifelse(
-        grepl("^[\"'].*[\"']$", str_vec[x], perl = TRUE),
-        str_vec[x], paste0("\"", str_vec[x], "\"")
-      )
-      out <- paste0(nms[x], "=", val)
-    }
-    return(out)
-  })
-}
 
 #' Assert local scheduler support on the current platform
 #' @noRd

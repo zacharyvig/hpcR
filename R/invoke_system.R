@@ -1,12 +1,10 @@
-#' Invoke R's `system` for local commands
+#' Launch a local or scheduled job
 #'
-#' @description This function is a wrapper for R's native `system`/`system2`
-#' functions that throws error codes in a standardized format and returns the
-#' job ID/PID. It supports both HPC and local submission via the `where`
-#' argument.
+#' @description This low-level interface launches a process with
+#' \pkg{processx} and returns the job ID or PID.
 #'
-#' @details The function writes temporary stdout/stderr files to determine
-#' job IDs and error messages.
+#' @details Local jobs write to separate temporary output files. Scheduler
+#' clients must acknowledge a single job ID.
 #'
 #' @param input A character string. Either the path to a script to execute or
 #' a single line command.
@@ -40,6 +38,7 @@ invoke_system <- function(
 ) {
 
   input_type <- match.arg(input_type)
+  if (input_type == "command") input_type <- "oneliner"
   where <- match.arg(where)
 
   # validate arguments
@@ -55,6 +54,7 @@ invoke_system <- function(
     "hpc" = .invoke_system_hpc
   )
 
+  if (where == "hpc") scheduler_arguments <- .scheduler_tokens(scheduler_arguments)
   job_id <- invoke_function(
     input = input,
     input_type = input_type,
@@ -68,175 +68,133 @@ invoke_system <- function(
 
 }
 
-#' Internal function to invoke R's `system` for local commands
-#' @noRd
-.invoke_system_local <- function(
-  input,
-  input_type = c("script", "oneliner"),
-  push_command = "sh",
-  scheduler_arguments = NULL,
-  fail_on_error = FALSE,
-  echo = FALSE
-) {
+# Keep a handle to each child so a short job's exit status survives its PID.
+# Replace handles with scalar results once reaped.
+.local_jobs <- new.env(parent = emptyenv())
 
-  # use unique temp files to avoid parallel collisions in job tracking
-  file_path <- tools::file_path_sans_ext(basename(input))
-  script_label <- switch(
-    input_type,
-    "script" = file_path,
-    input_type
-  )
-  sub_stdout <- paste0(tempfile(), "_", script_label, "_stdout")
-  sub_stderr <- paste0(tempfile(), "_", script_label, "_stderr")
-  sub_pid <- paste0(tempfile(), "_", script_label, "_pid")
-
-  run_part <- switch(
-    input_type,
-    "script" = paste(push_command, input),
-    "oneliner" = input
-  )
-
-  # for direct execution, need to pass environment variables by prepending
-  full_command <- paste(scheduler_arguments, run_part)
-  if (isTRUE(echo)) cat(full_command, "\n") # echo command to terminal
-  # submit the job script and return the job_id by forking to background and
-  # returning PID
-  job_resolution <- system(
-    paste(
-      full_command, ">", sub_stdout, "2>", sub_stderr, "& echo $! >", sub_pid
-    ),
-    wait = FALSE
-  )
-  # sometimes the pid file is not in place when file.exists executes --
-  # add a bit of time to ensure that it reads
-  wait_for <- function() checkmate::test_file_exists(sub_pid)
-  .wait_until(wait_for, timeout = 5)
-  job_id <- if (wait_for()) {
-    Sys.sleep(.1)
-    scan(file = sub_pid, what = "char", sep = "\n", quiet = TRUE)
-  } else {
-    ""
-  }
-
-  job_error <- if (checkmate::test_file_exists(sub_stderr)) {
-    paste(
-      scan(file = sub_stderr, what = "char", sep = "\n", quiet = TRUE), 
-      collapse = ". "
-    )
-  } else {
-    ""
-  }
-
-  if (job_resolution != 0) {
-    job_id <- NULL
-    fail_msg <- c("Submission failed: {input}",
-                  "stderr: {if (nzchar(job_error)) job_error else '(empty)'}",
-                  "errcode: {job_resolution}")
-    if (isTRUE(fail_on_error)) {
-      cli::cli_abort(fail_msg)
-    } else {
-      cli::cli_warn(fail_msg)
-    }
-  } else {
-    # replace irrelevant details if needed
-    job_id <- sub("Submitted batch job ", "", job_id, fixed = TRUE)
-  }
-
-  return(job_id)
-
+.local_state <- function(id) {
+  job <- .local_jobs[[id]]
+  if (is.null(job)) return(NA_character_)
+  if (is.character(job)) return(job)
+  code <- job$get_exit_status()
+  if (is.null(code)) return("RUNNING")
+  state <- if (isTRUE(code == 0L)) "COMPLETED" else "FAILED"
+  .local_jobs[[id]] <- state
+  state
 }
 
-#' Internal function to invoke R's `system`/`system2` for HPC job submission
-#' @noRd
-.invoke_system_hpc <- function(
-  input,
-  input_type = c("script", "oneliner"),
-  push_command = "sbatch",
-  scheduler_arguments = NULL,
-  fail_on_error = FALSE,
-  echo = FALSE
+.submission_error <- function(message, fail_on_error) {
+  if (fail_on_error) cli::cli_abort("{message}")
+  cli::cli_warn("{message}")
+  NULL
+}
+
+# Launch without a PID file or polling race. cleanup = FALSE lets submitted
+# work continue if the submitting session exits.
+.invoke_system_local <- function(
+  input, input_type = c("script", "oneliner"), push_command = "sh",
+  scheduler_arguments = NULL, fail_on_error = FALSE, echo = FALSE,
+  env_variables = NULL
 ) {
-
+  .assert_local_supported()
   input_type <- match.arg(input_type)
-
-  # use unique temp files to avoid parallel collisions in job tracking
-  file_path <- tools::file_path_sans_ext(basename(input))
-  script_label <- switch(
-    input_type,
-    "script" = file_path,
-    "oneliner" = "oneliner"
+  args <- if (input_type == "script") {
+    c(strsplit(push_command, "[[:space:]]+")[[1L]], input)
+  } else {
+    c("sh", "-c", input)
+  }
+  if (length(scheduler_arguments)) {
+    args <- c("env", .scheduler_tokens(scheduler_arguments), args)
+  }
+  if (echo) cat(paste(shQuote(args), collapse = " "), "\n")
+  job <- tryCatch(
+    processx::process$new(
+      args[[1L]], args[-1L], env = .child_env(env_variables), cleanup = FALSE,
+      stdout = tempfile("hpcr-out-"), stderr = tempfile("hpcr-err-")
+    ),
+    error = identity
   )
-  # create output files
-  sub_stdout <- paste0(tempfile(), "_", script_label, "_stdout")
-  sub_stderr <- paste0(tempfile(), "_", script_label, "_stderr")
+  if (inherits(job, "error")) {
+    return(.submission_error(conditionMessage(job), fail_on_error))
+  }
+  id <- as.character(job$get_pid())
+  .local_jobs[[id]] <- job
+  id
+}
 
-  if (input_type == "oneliner" && push_command %in% c("sbatch", "qsub")) {
-    command <- switch(
-      push_command,
-      "sbatch" = "sbatch",
-      "qsub" = paste(
-        "echo", shQuote(input), "|", "qsub"
-      )
-    )
-
-    system_arguments <- switch(
-      push_command,
-      "sbatch" = paste0(scheduler_arguments, " --wrap=", shQuote(input)),
-      "qsub" = paste(scheduler_arguments, ">", sub_stdout, "2>", sub_stderr)
-    )
-
-    if (isTRUE(echo)) cat(paste(command, system_arguments), "\n")
-
-    job_resolution <- switch(
-      push_command,
-      "sbatch" = system2(
-        command, args = system_arguments, stdout = sub_stdout, 
-        stderr = sub_stderr
-      ),
-      "qsub" = system(paste(command, system_arguments))
-    )
-
-  } else {
-    system_arguments <- paste(scheduler_arguments, input)
-
-    if (isTRUE(echo)) cat(paste(push_command, system_arguments), "\n")
-
-    job_resolution <- system2(
-      push_command, args = system_arguments, stdout = sub_stdout,
-      stderr = sub_stderr
-    )
+# Pass literal values only to the child. Forward existing values for NA.
+.child_env <- function(values, command = NULL, args = NULL) {
+  values <- values[!is.na(values)]
+  if (!identical(command, "sbatch")) {
+    return(if (length(values)) c("current", values))
   }
 
-  job_id <- if (checkmate::test_file_exists(sub_stdout)) {
-    scan(file = sub_stdout, what = "char", sep = "\n", quiet = TRUE)
+  # Keep site defaults except where they can override hpcR's submission
+  # controls or conflict with an explicit memory request.
+  exclude <- c("SBATCH_WAIT", "SBATCH_EXPORT", "SBATCH_DEPENDENCY")
+  if (any(grepl("^--mem(-per-(cpu|gpu))?(=|$)", args))) {
+    exclude <- c(exclude, "SBATCH_MEM_PER_CPU", "SBATCH_MEM_PER_GPU", "SBATCH_MEM_PER_NODE")
+  }
+  env <- Sys.getenv()
+  env[names(values)] <- values
+  env[!names(env) %in% exclude]
+}
+
+# Adapted from BrainGnomes parse_job_submission_id(). A diagnostic or
+# multiple different IDs cannot establish which job to depend on.
+.submission_id <- function(lines, command) {
+  lines <- trimws(lines)
+  if (command == "sbatch") {
+    lines <- sub("^Submitted batch job[[:space:]]+", "", lines)
+    lines <- sub(";[A-Za-z0-9_.-]+$", "", lines)
+    valid <- grepl("^[0-9]+$", lines)
+  } else if (command == "qsub") {
+    valid <- grepl("^[0-9]+(\\[[0-9]*\\])?([.][A-Za-z0-9_-]+)*$", lines)
   } else {
-    ""
+    valid <- nzchar(lines)
+  }
+  ids <- unique(lines[valid])
+  if (length(ids) == 1L) ids[[1L]]
+}
+
+.invoke_system_hpc <- function(
+  input, input_type = c("script", "oneliner"), push_command = "sbatch",
+  scheduler_arguments = NULL, fail_on_error = FALSE, echo = FALSE,
+  env_variables = NULL
+) {
+  input_type <- match.arg(input_type)
+  command <- basename(push_command)
+  args <- as.character(scheduler_arguments)
+  stdin <- NULL
+  if (input_type == "oneliner" && command == "qsub") {
+    stdin <- tempfile("hpcr-qsub-")
+    on.exit(unlink(stdin))
+    writeLines(input, stdin)
+  } else if (input_type == "oneliner" && command == "sbatch") {
+    args <- c(args, paste0("--wrap=", input))
+  } else {
+    args <- c(args, input)
   }
 
-  job_error <- if (checkmate::test_file_exists(sub_stderr)) {
-    paste(
-      scan(file = sub_stderr, what = "char", sep = "\n", quiet = TRUE),
-      collapse = ". "
+  if (echo) cat(push_command, paste(shQuote(args), collapse = " "), "\n")
+  result <- tryCatch(
+    processx::run(
+      push_command, args, stdin = stdin, error_on_status = FALSE,
+      env = .child_env(env_variables, command, args)
+    ),
+    error = identity
+  )
+  if (inherits(result, "error")) {
+    return(.submission_error(conditionMessage(result), fail_on_error))
+  }
+  id <- .submission_id(strsplit(result$stdout, "\n", fixed = TRUE)[[1L]], command)
+  if (!isTRUE(result$status == 0L) || is.null(id)) {
+    message <- paste0(
+      "Submission unconfirmed (", command, " exit ", result$status, "). ",
+      if (length(id)) paste0("Reported ID ", id, ". ") else "No unique job ID. ",
+      "Check the scheduler before retrying. ", trimws(result$stderr)
     )
-  } else {
-    ""
+    return(.submission_error(message, fail_on_error))
   }
-
-  if (job_resolution != 0) {
-    job_id <- NULL
-    fail_msg <- c("Submission failed: {input}",
-                  "stderr: {if (nzchar(job_error)) job_error else '(empty)'}",
-                  "errcode: {job_resolution}")
-    if (isTRUE(fail_on_error)) {
-      cli::cli_abort(fail_msg)
-    } else {
-      cli::cli_warn(fail_msg)
-    }
-  } else {
-    # replace irrelevant details if needed
-    job_id <- sub("Submitted batch job ", "", job_id, fixed = TRUE)
-  }
-
-  return(job_id)
-
+  id
 }

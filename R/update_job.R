@@ -98,7 +98,15 @@ S7::method(`+`, list(class_job, class_job_update)) <- function(e1, e2) {
     }, add = TRUE)
   }
 
+  # Compare the final property values so reapplying the same settings
+  # preserves a submission, while a changed specification invalidates it.
+  previous <- S7::props(e1)[names(updates)]
   S7::props(e1) <- updates
+  if (!identical(previous, updates)) {
+    e1@.submission <- class_job@properties[[".submission"]]$default
+    e1@.compiled <- class_pb_compiled()
+    e1@.defaulted <- FALSE
+  }
 
   if (overwrite && warn_overwrite && length(overwritten)) {
     cli::cli_alert_warning(
