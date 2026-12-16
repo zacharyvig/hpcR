@@ -6,8 +6,10 @@
 #' parent script should continue.
 #'
 #' Each poll checks only unresolved IDs. Terminal outcomes are retained
-#' for this wait even if accounting records expire. Missing or unavailable
-#' results remain unresolved until a later poll or timeout.
+#' for this wait even if accounting records expire. For Slurm arrays, this
+#' includes individual task outcomes. New observations of a task replace
+#' previous ones. Missing unfinished tasks remain unresolved until a later
+#' task or terminal parent observation, or timeout.
 #'
 #' Note that for the \code{scheduler} argument, 'torque' and 'qsub' are aliases;
 #' 'slurm' and 'sbatch' are aliases, and 'sh' and 'local' are aliases.
@@ -91,13 +93,17 @@ wait_for_job <- function(
   terminal <- c("FAILED", "CANCELLED", "COMPLETED")
   states <- rep("UNKNOWN", length(job_ids))
   names(states) <- job_ids
+  # Each wait owns its task history. Independent status queries remain snapshots.
+  control <- if (scheduler_name == "slurm") {
+    list(.task_history = new.env(parent = emptyenv()))
+  }
 
   repeat {
     # Completed records can expire while the rest of a batch is running.
     pending <- job_ids[!states %in% terminal]
     observed <- .check_job_status(
       pending, scheduler_name = scheduler_name, standardize_output = TRUE,
-      .call = .call
+      control = control, .call = .call
     )
     if (is.character(observed) && length(observed) == length(pending)) {
       states[pending] <- if (is.null(names(observed))) observed else observed[pending]

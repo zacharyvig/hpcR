@@ -2,6 +2,16 @@
 
 ## Concurrent jobs and dependencies
 
+* A sequence that stops partway through submission raises an
+  `hpcr_partial_submission` error with confirmed scheduler IDs, the node
+  where submission stopped and the nodes that were never attempted.
+* Slurm array waits remember previously observed task outcomes across polls,
+  including failures that disappear from accounting.
+* Editing a job clears stale submission and compilation data. Extending a
+  sequence clears its previous scheduler IDs. Original objects keep their IDs.
+* Jobs, sequences and clones use random UUIDs independent of R's random
+  number generator, so setting a seed cannot repeat an object ID.
+
 * `scheduler()` accepts additional scheduler arguments, including Slurm array
   limits. Dependent Slurm jobs request automatic cancellation for impossible
   dependencies by default. Use `--kill-on-invalid-dep=no` to opt out.

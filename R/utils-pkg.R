@@ -1,15 +1,13 @@
 #' Generate an id for internal use in job objects
 #' @noRd
-.generate_object_id <- function(type = c("job", "job_sequence"), n = 12L) {
+.generate_object_id <- function(type = c("job", "job_sequence")) {
   type <- match.arg(type)
   type_prefix <- switch(type,
     job = "hpcR_j_",
     job_sequence = "hpcR_s_"
   )
-  paste0(
-    type_prefix,
-    paste0(sample(c(letters, 0:9), size = n, replace = TRUE), collapse = "")
-  )
+  # Job construction must neither consume nor depend on the analysis RNG.
+  paste0(type_prefix, uuid::UUIDgenerate(use.time = FALSE))
 }
 
 

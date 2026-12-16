@@ -19,6 +19,8 @@ A scalar character scheduler ID for a job. For a job sequence, a
 \code{submit()} returns the submitted job (or job sequence).
 \code{job_id()} extracts the scheduler job ID(s) from it, for use with
 \code{\link{check_job_status}} and \code{\link{wait_for_job}}.
+Changing a job specification or extending a sequence clears submission
+data on the revised object. The original retains its IDs.
 }
 \examples{
 \dontrun{

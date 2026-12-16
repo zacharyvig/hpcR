@@ -17,6 +17,15 @@ The submitted job or job sequence, with scheduler ID(s) recorded.
 \description{
 Submit a job or job sequence to an HPC scheduler
 }
+\details{
+If submission stops after at least one job was accepted, \code{submit()}
+raises an \code{hpcr_partial_submission} error. Its \code{submitted_ids}
+field contains confirmed IDs named by job object ID. \code{failed_node}
+identifies the job whose submission stopped the sequence, and
+\code{not_attempted} lists untouched nodes. \code{schedulers} maps all
+object IDs to schedulers. Check the queue before retrying, since the
+scheduler may have accepted a job even when its reply was lost.
+}
 \examples{
 tmp_script <- tempfile(pattern = "my_script", fileext = ".R")
 writeLines("print('ok')", tmp_script)
@@ -32,5 +41,10 @@ my_job <- rjob("my_job") +
 
 \dontrun{
 submit(my_job)
+workflow <- my_job \%->\% clone(my_job, "second")
+ids <- tryCatch(
+  job_id(submit(workflow)),
+  hpcr_partial_submission = function(e) e$submitted_ids
+)
 }
 }

@@ -185,6 +185,7 @@ get_default_status_columns <- function(
   standardize_output = TRUE,
   columns = get_default_status_columns("slurm"),
   query_timeout = 15,
+  .task_history = NULL,
   .call = rlang::caller_env(),
   ...
 ) {
@@ -217,7 +218,7 @@ get_default_status_columns <- function(
         stop("Malformed sacct output")
       }
     }
-    .aggregate_slurm(records, ids)
+    .aggregate_slurm(records, ids, .task_history)
   }
 
   batches <- if (is.null(job_ids)) list(NULL) else {
@@ -235,7 +236,7 @@ get_default_status_columns <- function(
 
 # Adapted from BrainGnomes aggregate_slurm_job_status(). An allocation
 # waits for every observed task, including after another task has failed.
-.aggregate_slurm <- function(records, ids) {
+.aggregate_slurm <- function(records, ids, task_history = NULL) {
   records <- records[!grepl("[.]", records$JobID), , drop = FALSE]
   parent <- sub("_[0-9]+$", "", records$JobID)
   if (is.null(ids)) ids <- unique(parent)
@@ -248,9 +249,28 @@ get_default_status_columns <- function(
   result$QueryDetail <- NA_character_
   precedence <- c("RUNNING", "QUEUED", "SUSPENDED", "UNAVAILABLE", "MISSING",
                   "UNKNOWN", "FAILED", "CANCELLED", "COMPLETED")
-  for (i in which(ids %in% names(arrays))) {
-    observed <- records[arrays[[ids[[i]]]], , drop = FALSE]
+  for (i in seq_along(ids)) {
+    id <- ids[[i]]
+    previous <- task_history[[id]]
+    if (is.null(arrays[[id]])) {
+      # A terminal parent settles unfinished tasks, but cannot erase a
+      # specific task failure when the individual rows have expired.
+      if (length(previous) && .standardize_statuses(result[i, ], "slurm") == "COMPLETED") {
+        failures <- intersect(c("FAILED", "CANCELLED"), previous)
+        if (length(failures)) result$State[i] <- failures[[1L]]
+      }
+      next
+    }
+    observed <- records[arrays[[id]], , drop = FALSE]
     states <- .standardize_statuses(observed, "slurm")
+    if (!is.null(task_history)) {
+      # Fresh evidence wins on requeue. Absent terminal tasks keep their
+      # outcome, while an absent unfinished task remains unresolved.
+      absent <- previous[!names(previous) %in% names(states)]
+      absent[!absent %in% c("COMPLETED", "CANCELLED", "FAILED")] <- "MISSING"
+      states <- c(states, absent)
+      task_history[[id]] <- states
+    }
     counts <- table(states)
     result[i, ] <- NA_character_
     result$JobID[i] <- ids[[i]]

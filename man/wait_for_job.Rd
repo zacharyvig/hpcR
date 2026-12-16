@@ -50,8 +50,10 @@ parent script should continue.
 }
 \details{
 Each poll checks only unresolved IDs. Terminal outcomes are retained
-for this wait even if accounting records expire. Missing or unavailable
-results remain unresolved until a later poll or timeout.
+for this wait even if accounting records expire. For Slurm arrays, this
+includes individual task outcomes. New observations of a task replace
+previous ones. Missing unfinished tasks remain unresolved until a later
+task or terminal parent observation, or timeout.
 
 Note that for the \code{scheduler} argument, 'torque' and 'qsub' are aliases;
 'slurm' and 'sbatch' are aliases, and 'sh' and 'local' are aliases.
