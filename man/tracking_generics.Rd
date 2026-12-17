@@ -74,9 +74,9 @@ tracking_reconcile(backend, dry_run = TRUE, ...)
 
 \item{scheduler_name}{Optional scheduler name used to disambiguate IDs.}
 
-\item{retries}{Number of retries when resolving a scheduler ID.}
+\item{retries}{Number of extra lookups for a scheduler ID not yet registered.}
 
-\item{wait}{Delay in seconds between resolution attempts.}
+\item{wait}{Delay in seconds between these lookups.}
 
 \item{sequence_id}{Optional sequence identifier used to select rows.}
 
@@ -101,11 +101,8 @@ submissions and their dependencies. The tracking system uses a backend
 implementation to store and query job state (e.g., SQLite). The functions
 allow for registering jobs, updating their status, resolving scheduler job
 IDs, querying the tracking database, and cascading updates through dependent
-jobs. The tracking system is implemented internally when a job is build using
-\code{\link{build_job}} or \code{\link{build_job_sequence}} with the sugar
-function \code{track()}. However, the functions are also available for
-advanced users who want to implement their own tracking system or interact
-with the tracking database directly.
+jobs. Use \code{\link{track}} to configure tracking for a job or sequence.
+The backend functions below operate directly on a tracking database.
 }
 \details{
 Job tracking uses the terminology of "upstream" and "downstream"
@@ -125,6 +122,18 @@ a data frame with \code{upstream_object_id}, \code{downstream_object_id}, and
 \code{key}, and \code{value} columns or a named list of named tag lists,
 keyed by object ID.
 
-Query results are a list of three tibbles: \code{rows}, \code{edges}, and
-\code{tags}.
+Queries return three tibbles from the same SQLite snapshot, named
+\code{rows}, \code{edges}, and \code{tags}.
+
+SQLite retries busy or locked reads and entire rolled-back transactions
+on fresh connections. Each native lock wait is capped at 250 ms. Delays
+between attempts are random, with upper bounds of 0.5, 1, 2 and then
+4 seconds. Tracking leaves R's random number stream unchanged.
+
+The backend timeout limits elapsed time for starting retries. It defaults
+to \code{getOption("hpcR.tracking_timeout", 40)} seconds. There are at most
+40 attempts, including the initial one. Zero disables waiting and retries.
+Other errors propagate immediately. A successful query that finds no job
+in \code{tracking_resolve_id()} uses the separate \code{retries} and
+\code{wait} arguments, with a fresh contention budget for each lookup.
 }

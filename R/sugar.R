@@ -94,8 +94,10 @@
 #' @param db Optional path to a SQLite tracking database. If `NULL`, hpcR will
 #'   derive \code{<job_directory>/.hpcR/hpcR_<job_name>.sqlite}, using the
 #'   current working directory when no job directory is set.
-#' @param timeout Optional non-negative database busy timeout in seconds. If
-#'   `NULL`, the package default is used.
+#' @param timeout Optional SQLite lock retry budget in seconds. Zero makes
+#'   one attempt without waiting. The default is set by
+#'   \code{getOption("hpcR.tracking_timeout", 40)}. See
+#'   \code{\link{tracking_generics}} for details.
 #' @param cascade Whether terminal outcomes should cascade through dependent
 #'   jobs. Default: `TRUE`.
 #' @param tags Optional named list of scalar atomic tag values. Names must be

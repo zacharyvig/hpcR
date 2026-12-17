@@ -2,6 +2,11 @@
 
 ## Job status
 
+* SQLite tracking retries busy reads and rolled-back writes with randomized
+  exponential backoff. The default contention budget is 40 seconds. Set
+  `options(hpcR.tracking_timeout = 0)` to fail immediately on contention
+  when the backend has no explicit timeout.
+
 * `check_job_status()` and `wait_for_job()` now use one uppercase status vocabulary (`QUEUED`, `RUNNING`, `SUSPENDED`, `COMPLETED`, `FAILED`, `CANCELLED`, `MISSING`, `UNKNOWN`), plus `UNAVAILABLE` when the scheduler query itself fails.
 * `submit()` now returns the submitted job (or job sequence) instead of the scheduler ID. Use the new `job_id()` generic to get the scheduler ID (a named vector for sequences), e.g. `submit(job) |> job_id()`.
 * `check_job_status()` and `wait_for_job()` now suggest `job_id()` when given a job object.
